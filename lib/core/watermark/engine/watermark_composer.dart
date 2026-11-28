@@ -33,7 +33,9 @@ class WatermarkComposer {
     this.drawer = const WatermarkCanvasDrawer(),
   });
 
-  static const int maxLongSidePx = 3000;
+  /// 遵守红线 4（<= 3000px）：默认将成品最长边控制在 2400px（仍为 430 万像素高清工程图），
+  /// 相比 3000px 可减少约 36% 像素与 RGBA 传输体积，大幅提升后台合成速度并降低连拍内存峰值。
+  static const int maxLongSidePx = 2400;
   static const MethodChannel _encoderChannel =
       MethodChannel('com.seerking.gongcheng_suipai/image_encoder');
 

@@ -19,6 +19,7 @@ class AppSettingsModel {
     this.geocodingApiKey = '',
     this.autoSyncToGallery = true,
     this.exportNamingPattern = '{date}_{project}_{part}_{seq}',
+    this.showWeather = true,
     this.weatherText = '',
     this.showCoordinates = true,
     this.useCustomCoordinates = false,
@@ -37,6 +38,7 @@ class AppSettingsModel {
       autoSyncToGallery: json['autoSyncToGallery'] as bool? ?? true,
       exportNamingPattern: json['exportNamingPattern'] as String? ??
           '{date}_{project}_{part}_{seq}',
+      showWeather: json['showWeather'] as bool? ?? true,
       weatherText: json['weatherText'] as String? ?? '',
       showCoordinates: json['showCoordinates'] as bool? ?? true,
       useCustomCoordinates: json['useCustomCoordinates'] as bool? ?? false,
@@ -49,6 +51,7 @@ class AppSettingsModel {
   final String geocodingApiKey;
   final bool autoSyncToGallery;
   final String exportNamingPattern;
+  final bool showWeather;
   final String weatherText;
   final bool showCoordinates;
   final bool useCustomCoordinates;
@@ -60,6 +63,7 @@ class AppSettingsModel {
     String? geocodingApiKey,
     bool? autoSyncToGallery,
     String? exportNamingPattern,
+    bool? showWeather,
     String? weatherText,
     bool? showCoordinates,
     bool? useCustomCoordinates,
@@ -72,6 +76,7 @@ class AppSettingsModel {
       geocodingApiKey: geocodingApiKey ?? this.geocodingApiKey,
       autoSyncToGallery: autoSyncToGallery ?? this.autoSyncToGallery,
       exportNamingPattern: exportNamingPattern ?? this.exportNamingPattern,
+      showWeather: showWeather ?? this.showWeather,
       weatherText: weatherText ?? this.weatherText,
       showCoordinates: showCoordinates ?? this.showCoordinates,
       useCustomCoordinates: useCustomCoordinates ?? this.useCustomCoordinates,
@@ -85,6 +90,7 @@ class AppSettingsModel {
         'geocodingApiKey': geocodingApiKey,
         'autoSyncToGallery': autoSyncToGallery,
         'exportNamingPattern': exportNamingPattern,
+        'showWeather': showWeather,
         'weatherText': weatherText,
         'showCoordinates': showCoordinates,
         'useCustomCoordinates': useCustomCoordinates,

@@ -8,7 +8,8 @@ class CameraControllerManager {
   List<CameraDescription> _cameras = const <CameraDescription>[];
   int _selectedCameraIndex = 0;
 
-  FlashMode _flashMode = FlashMode.auto;
+  /// 默认关闭闪光灯，避免 CameraX FlashMode.auto 每次拍照触发 0.8~1.5s AE 预闪测光延迟。
+  FlashMode _flashMode = FlashMode.off;
   double _minZoom = 1.0;
   double _maxZoom = 1.0;
   double _currentZoom = 1.0;

@@ -49,6 +49,13 @@ class _CameraPageState extends ConsumerState<CameraPage>
   bool _capturing = false;
   bool _importing = false;
   bool _quickBarExpanded = false;
+  bool _shutterFlashing = false;
+  Timer? _shutterFlashTimer;
+
+  /// 非阻塞串行后台保存队列：快门完成即解锁，允许用户像原生相机一样连拍，
+  /// 原图落盘、水印合成、入库与相册同步在后台依次串行完成，避免内存尖峰。
+  Future<void> _saveQueue = Future<void>.value();
+  int _pendingSaveCount = 0;
 
   /// 默认开启 4:3 工程照片比例（竖拍 3:4 / 横拍 4:3），可一键切换原比例。
   bool _forceFourByThree = true;
@@ -92,6 +99,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
     _orientationSub?.cancel();
     _clockTimer?.cancel();
     _focusRingTimer?.cancel();
+    _shutterFlashTimer?.cancel();
     _partController.dispose();
     _remarkController.dispose();
     _cameraManager.dispose();
@@ -258,7 +266,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
       contractorUnit: project?.contractorUnit ?? '',
       supervisorUnit: project?.supervisorUnit ?? '',
       manager: project?.manager ?? '',
-      weather: settings.weatherText,
+      weather: settings.showWeather ? settings.weatherText : '',
       logoPath: project?.logoPath,
     );
   }
@@ -334,109 +342,126 @@ class _CameraPageState extends ConsumerState<CameraPage>
     return (await ref.read(projectsDaoProvider).getProjectById(newId))!;
   }
 
-  /// 防连点异步拍照流水线。
+  void _triggerShutterFlash() {
+    _shutterFlashTimer?.cancel();
+    setState(() {
+      _shutterFlashing = true;
+    });
+    _shutterFlashTimer = Timer(const Duration(milliseconds: 110), () {
+      if (mounted) {
+        setState(() {
+          _shutterFlashing = false;
+        });
+      }
+    });
+  }
+
+  /// 极速拍照流水线：
+  /// 1. 瞬时触发震动与快门白闪反馈；
+  /// 2. 0ms 快照当前定位/水印参数，绝不因等待 GPS 而阻塞快门；
+  /// 3. `takePicture()` 返回即立刻解锁快门，支持连续快拍；
+  /// 4. 原图落盘、水印合成、入库与系统相册写入进入后台串行队列执行。
   Future<void> _onCapturePressed(List<Template> templates) async {
     if (_capturing || _importing || !_cameraManager.isReady) return;
-
-    final project = await _ensureActiveWatermarkProfile();
-    if (!mounted) return;
 
     final template = _resolveActiveTemplate(templates);
     if (template == null) return;
 
+    // 优先同步读取当前项目配置，避免在 takePicture 之前等待 SQLite I/O
+    final project = ref.read(currentProjectProvider).asData?.value ??
+        await _ensureActiveWatermarkProfile();
+    if (!mounted) return;
+
     final uiIsLandscape =
         MediaQuery.of(context).orientation == Orientation.landscape;
     final desiredDeviceTurns = uiIsLandscape ? 0 : _deviceQuarterTurns;
+    final settings = ref.read(appSettingsProvider);
+    final partSnapshot = _partController.text;
+    final remarkSnapshot = _remarkController.text;
+    final forceFourByThreeSnapshot = _forceFourByThree;
+    final shootTimeSnapshot = DateTime.now();
+
+    // 0ms 快照当前有效定位；若尚未拿到实时 GPS，仅在后台静默刷新供下一张使用
+    final finalLoc = _resolveEffectiveLocation(project, settings);
+    if (_location.locationSource != LocationSourceType.liveGps &&
+        _location.locationSource != LocationSourceType.cachedGps) {
+      unawaited(_refreshLocation(requestPermission: false));
+    }
+
+    // 立即给予接近原生相机的触觉与快门闪烁反馈
+    HapticFeedback.mediumImpact();
+    _triggerShutterFlash();
 
     setState(() {
       _capturing = true;
     });
 
+    XFile? captured;
     try {
-      // 1. 立即执行快门拍照（绝不被定位阻塞）
-      final captured = await _cameraManager.takePicture();
-
-      // 2. 获取当前最新定位（已有实时/缓存则直接用，否则最多 4 秒降级调度）
-      final loc = (_location.locationSource == LocationSourceType.liveGps ||
-              _location.locationSource == LocationSourceType.cachedGps)
-          ? _location
-          : await ref.read(locationServiceProvider).resolveLocation(
-                projectPresetAddress: project.address,
-              );
-
-      if (mounted) {
-        setState(() {
-          _location = loc;
-        });
-      }
-
-      final settings = ref.read(appSettingsProvider);
-      final LocationResult finalLoc;
-      if (!settings.showCoordinates) {
-        finalLoc = LocationResult(
-          wgs84Lat: null,
-          wgs84Lng: null,
-          addressText: loc.addressText,
-          locationSource: loc.locationSource,
-        );
-      } else if (settings.useCustomCoordinates &&
-          settings.customLat != null &&
-          settings.customLng != null) {
-        finalLoc = LocationResult(
-          wgs84Lat: settings.customLat,
-          wgs84Lng: settings.customLng,
-          addressText: loc.addressText,
-          locationSource: loc.locationSource == LocationSourceType.failed
-              ? LocationSourceType.projectPreset
-              : loc.locationSource,
-        );
-      } else {
-        finalLoc = loc;
-      }
-
-      // 3. 执行原图落盘 -> 快照 -> 4:3 裁切与四向自动矫正离屏合成 -> 入库 -> 相册双保险
-      final result = await ref.read(photoCapturePipelineProvider).processPhoto(
-            sourceFilePath: captured.path,
-            project: project,
-            template: template,
-            partName: _partController.text,
-            remark: _remarkController.text,
-            location: finalLoc,
-            syncToGallery: settings.autoSyncToGallery,
-            targetAspectRatio: _forceFourByThree ? (4.0 / 3.0) : null,
-            desiredLandscapeQuarterTurns: desiredDeviceTurns,
-            weather: settings.weatherText,
-          );
-
-      if (!mounted) return;
-      setState(() {
-        _lastWatermarkedPath = result.watermarkedPath;
-      });
-
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            duration: const Duration(seconds: 2),
-            content: Text(
-              result.syncedToGallery
-                  ? '已保存并同步相册（${result.elapsedMs} ms）'
-                  : '已保存至应用私有目录（${result.elapsedMs} ms）',
-            ),
-          ),
-        );
+      captured = await _cameraManager.takePicture();
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('拍照合成失败：$e')),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('拍照失败：$e')),
+        );
+      }
     } finally {
+      // 快门采集完毕立刻解锁，无需等待水印合成与相册写入即可继续拍下一张
       if (mounted) {
         setState(() {
           _capturing = false;
         });
       }
     }
+
+    if (captured == null) return;
+
+    final sourcePath = captured.path;
+    final pipeline = ref.read(photoCapturePipelineProvider);
+    final weatherSnapshot = settings.showWeather ? settings.weatherText : '';
+
+    if (mounted) {
+      setState(() {
+        _pendingSaveCount += 1;
+      });
+    }
+
+    _saveQueue = _saveQueue.then((_) async {
+      try {
+        final result = await pipeline.processPhoto(
+          sourceFilePath: sourcePath,
+          project: project,
+          template: template,
+          partName: partSnapshot,
+          remark: remarkSnapshot,
+          location: finalLoc,
+          overrideShootTime: shootTimeSnapshot,
+          syncToGallery: settings.autoSyncToGallery,
+          targetAspectRatio: forceFourByThreeSnapshot ? (4.0 / 3.0) : null,
+          desiredLandscapeQuarterTurns: desiredDeviceTurns,
+          weather: weatherSnapshot,
+        );
+
+        if (mounted) {
+          setState(() {
+            _lastWatermarkedPath = result.watermarkedPath;
+          });
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('后台合成保存失败：$e')),
+          );
+        }
+      } finally {
+        if (mounted) {
+          setState(() {
+            _pendingSaveCount =
+                _pendingSaveCount > 0 ? _pendingSaveCount - 1 : 0;
+          });
+        }
+      }
+    });
   }
 
   /// 相册补打入口：单选/多选图片 -> 确认部位与备注 -> EXIF 读取 + 统一合成入库。
@@ -1112,6 +1137,55 @@ class _CameraPageState extends ConsumerState<CameraPage>
                     ),
                   ),
                 ),
+
+              // 后台水印合成与相册写入队列提示（不阻塞连拍）
+              if (_pendingSaveCount > 0)
+                Positioned(
+                  top: 10,
+                  left: 12,
+                  child: IgnorePointer(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black54,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          const SizedBox(
+                            width: 11,
+                            height: 11,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.8,
+                              color: Colors.amberAccent,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            '后台保存中 ($_pendingSaveCount)',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+
+              // 快门瞬时白闪反馈（模拟原生相机快门视觉反馈）
+              IgnorePointer(
+                child: AnimatedOpacity(
+                  opacity: _shutterFlashing ? 0.55 : 0.0,
+                  duration: const Duration(milliseconds: 90),
+                  child: const ColoredBox(color: Colors.white),
+                ),
+              ),
             ],
           ),
         );

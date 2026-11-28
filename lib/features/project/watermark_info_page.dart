@@ -75,6 +75,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
   Project? _activeProject;
   String? _logoPath;
   bool _clearLogo = false;
+  bool _showWeather = true;
   bool _showCoordinates = true;
   bool _useCustomCoords = false;
   bool _loaded = false;
@@ -124,6 +125,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       _supervisorController.text = current?.supervisorUnit ?? '';
       _managerController.text = current?.manager ?? '';
       _logoPath = current?.logoPath;
+      _showWeather = settings.showWeather;
       _weatherController.text = settings.weatherText;
       _showCoordinates = settings.showCoordinates;
       _useCustomCoords = settings.useCustomCoordinates;
@@ -307,6 +309,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       final curSettings = ref.read(appSettingsProvider);
       await ref.read(appSettingsProvider.notifier).updateSettings(
             curSettings.copyWith(
+              showWeather: _showWeather,
               weatherText: _weatherController.text.trim(),
               showCoordinates: _showCoordinates,
               useCustomCoordinates: _useCustomCoords,
@@ -506,44 +509,57 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Text(
-                        '当天天气',
-                        style: Theme.of(context).textTheme.titleSmall,
-                      ),
-                      const Spacer(),
-                      TextButton.icon(
-                        onPressed: _fetchingWeather ? null : _autoFetchWeather,
-                        icon: const Icon(Icons.wb_sunny_outlined, size: 16),
-                        label: Text(_fetchingWeather ? '获取中...' : '自动获取天气'),
-                      ),
-                    ],
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('在水印中显示当天天气'),
+                    subtitle: const Text('关闭后水印将完全隐藏天气行'),
+                    value: _showWeather,
+                    onChanged: (v) {
+                      setState(() => _showWeather = v);
+                    },
                   ),
-                  TextField(
-                    controller: _weatherController,
-                    decoration: const InputDecoration(
-                      hintText: '例如：晴 18℃（留空则不显示天气行）',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: <Widget>[
-                      for (final w in _weatherPresets)
-                        ActionChip(
-                          label: Text(w),
-                          onPressed: () {
-                            setState(() {
-                              _weatherController.text = w;
-                            });
-                          },
+                  if (_showWeather) ...<Widget>[
+                    const Divider(height: 12),
+                    Row(
+                      children: <Widget>[
+                        Text(
+                          '天气内容',
+                          style: Theme.of(context).textTheme.titleSmall,
                         ),
-                    ],
-                  ),
+                        const Spacer(),
+                        TextButton.icon(
+                          onPressed:
+                              _fetchingWeather ? null : _autoFetchWeather,
+                          icon: const Icon(Icons.wb_sunny_outlined, size: 16),
+                          label: Text(_fetchingWeather ? '获取中...' : '自动获取天气'),
+                        ),
+                      ],
+                    ),
+                    TextField(
+                      controller: _weatherController,
+                      decoration: const InputDecoration(
+                        hintText: '例如：晴 18℃',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: <Widget>[
+                        for (final w in _weatherPresets)
+                          ActionChip(
+                            label: Text(w),
+                            onPressed: () {
+                              setState(() {
+                                _weatherController.text = w;
+                              });
+                            },
+                          ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
