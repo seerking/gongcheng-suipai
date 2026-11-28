@@ -60,7 +60,7 @@ jobs:
 
       - name: Prepare APK artifact and latest.json manifest
         env:
-          SITE_BASE_URL: ${{ secrets.DEPLOY_PUBLIC_BASE_URL || 'https://seerking.com/downloads/gongcheng-suipai' }}
+          SITE_BASE_URL: ${{ secrets.DEPLOY_PUBLIC_BASE_URL || 'https://dl.0910.men/downloads/gongcheng-suipai' }}
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
           if [[ "$TAG_NAME" != v* ]]; then
