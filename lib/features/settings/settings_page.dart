@@ -28,6 +28,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   bool _checkingUpdate = false;
   String? _updateHint;
   bool _backupBusy = false;
+  bool _testingGeocoding = false;
+  String? _geocodingTestHint;
 
   @override
   void initState() {
@@ -57,7 +59,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     if (_checkingUpdate) return;
     setState(() {
       _checkingUpdate = true;
-      _updateHint = '正在检查 GitHub Releases 最新版本...';
+      _updateHint = '正在检查最新版本...';
     });
 
     final result = await ref.read(appUpdateServiceProvider).checkForUpdate();
@@ -99,6 +101,30 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('设置已保存并立即生效')),
     );
+  }
+
+  Future<void> _testGeocoding() async {
+    if (_testingGeocoding) return;
+    await _saveGeocodingAndExportConfig();
+    if (!mounted) return;
+    setState(() {
+      _testingGeocoding = true;
+      _geocodingTestHint = '正在测试地址解析...';
+    });
+
+    final res = await ref
+        .read(geocodingServiceProvider)
+        .reverseGeocodeWithDiagnostic(
+          wgs84Lat: 39.908722,
+          wgs84Lng: 116.397499,
+        );
+    if (!mounted) return;
+    setState(() {
+      _testingGeocoding = false;
+      _geocodingTestHint = res.isSuccess
+          ? '解析成功（${res.sourceName}）：${res.address}'
+          : '解析失败（${res.sourceName}）：${res.errorDetail ?? "未知错误"}';
+    });
   }
 
   Future<void> _runBackup() async {
@@ -249,13 +275,27 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: FilledButton.tonal(
-                      onPressed: _saveGeocodingAndExportConfig,
-                      child: const Text('保存配置'),
-                    ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: <Widget>[
+                      OutlinedButton(
+                        onPressed: _testingGeocoding ? null : _testGeocoding,
+                        child: Text(_testingGeocoding ? '测试中...' : '测试地址解析'),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.tonal(
+                        onPressed: _saveGeocodingAndExportConfig,
+                        child: const Text('保存配置'),
+                      ),
+                    ],
                   ),
+                  if (_geocodingTestHint != null) ...<Widget>[
+                    const SizedBox(height: 8),
+                    Text(
+                      _geocodingTestHint!,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
                 ],
               ),
             ),

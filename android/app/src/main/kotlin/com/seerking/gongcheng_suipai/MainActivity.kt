@@ -3,6 +3,8 @@ package com.seerking.gongcheng_suipai
 import android.content.Intent
 import android.graphics.Bitmap
 import android.hardware.SensorManager
+import android.location.Address
+import android.location.Geocoder
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -19,6 +21,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
+import java.util.Locale
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
@@ -26,6 +29,7 @@ class MainActivity : FlutterActivity() {
         private const val IMAGE_ENCODER_CHANNEL = "com.seerking.gongcheng_suipai/image_encoder"
         private const val APP_UPDATER_CHANNEL = "com.seerking.gongcheng_suipai/app_updater"
         private const val DEVICE_ORIENTATION_CHANNEL = "com.seerking.gongcheng_suipai/device_orientation"
+        private const val GEOCODER_CHANNEL = "com.seerking.gongcheng_suipai/geocoder"
     }
 
     private val ioExecutor = Executors.newCachedThreadPool()
@@ -76,6 +80,51 @@ class MainActivity : FlutterActivity() {
                 orientationListener = null
             }
         })
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            GEOCODER_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "reverseGeocodeNative" -> {
+                    val lat = call.argument<Double>("lat")
+                    val lng = call.argument<Double>("lng")
+                    if (lat == null || lng == null) {
+                        result.error("INVALID_ARGS", "Missing lat/lng", null)
+                        return@setMethodCallHandler
+                    }
+                    if (!Geocoder.isPresent()) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    val geocoder = Geocoder(applicationContext, Locale.CHINA)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        geocoder.getFromLocation(lat, lng, 1, object : Geocoder.GeocodeListener {
+                            override fun onGeocode(addresses: MutableList<Address>) {
+                                val text = formatAndroidAddress(addresses.firstOrNull())
+                                mainHandler.post { result.success(text) }
+                            }
+
+                            override fun onError(errorMessage: String?) {
+                                mainHandler.post { result.success(null) }
+                            }
+                        })
+                    } else {
+                        ioExecutor.execute {
+                            try {
+                                @Suppress("DEPRECATION")
+                                val addresses = geocoder.getFromLocation(lat, lng, 1)
+                                val text = formatAndroidAddress(addresses?.firstOrNull())
+                                mainHandler.post { result.success(text) }
+                            } catch (_: Exception) {
+                                mainHandler.post { result.success(null) }
+                            }
+                        }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -303,6 +352,20 @@ class MainActivity : FlutterActivity() {
         } finally {
             connection?.disconnect()
         }
+    }
+
+    private fun formatAndroidAddress(addr: Address?): String? {
+        if (addr == null) return null
+        val line0 = addr.getAddressLine(0)?.trim()
+        if (!line0.isNullOrEmpty()) return line0
+        val parts = listOfNotNull(
+            addr.adminArea,
+            addr.locality,
+            addr.subLocality,
+            addr.thoroughfare,
+            addr.featureName
+        ).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return if (parts.isEmpty()) null else parts.joinToString("")
     }
 
     override fun onDestroy() {

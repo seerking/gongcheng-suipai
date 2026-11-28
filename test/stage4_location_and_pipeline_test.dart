@@ -15,7 +15,7 @@ import 'package:gongcheng_suipai/features/camera/photo_capture_pipeline.dart';
 import 'package:gongcheng_suipai/features/project/project_service.dart';
 import 'package:path/path.dart' as p;
 
-class _FakeGeocodingService implements GeocodingService {
+class _FakeGeocodingService extends GeocodingService {
   _FakeGeocodingService(this.address);
   final String? address;
 

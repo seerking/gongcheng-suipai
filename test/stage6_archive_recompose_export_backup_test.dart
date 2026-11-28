@@ -18,7 +18,7 @@ import 'package:gongcheng_suipai/features/project/project_service.dart';
 import 'package:gongcheng_suipai/features/settings/app_settings_service.dart';
 import 'package:path/path.dart' as p;
 
-class _NoopGeocodingService implements GeocodingService {
+class _NoopGeocodingService extends GeocodingService {
   @override
   Future<String?> reverseGeocode({
     required double wgs84Lat,

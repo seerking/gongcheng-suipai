@@ -112,7 +112,7 @@ class LocationService {
         final resolvedAddress = await geocodingService.reverseGeocode(
           wgs84Lat: position.latitude,
           wgs84Lng: position.longitude,
-          timeout: const Duration(seconds: 2),
+          timeout: const Duration(seconds: 4),
         );
         final addressText =
             (resolvedAddress != null && resolvedAddress.trim().isNotEmpty)
