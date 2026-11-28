@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/database/app_database.dart';
+import '../../core/location/geocoding_service.dart';
 import '../../core/location/location_service.dart';
 import '../../core/location/weather_service.dart';
 import '../../core/storage/app_storage_service.dart';
@@ -66,6 +67,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
   String? _logoPath;
   bool _clearLogo = false;
   bool _showWeather = true;
+  AddressDetailLevel _addressDetailLevel = AddressDetailLevel.standard;
   bool _showCoordinates = true;
   bool _useCustomCoords = false;
   bool _loaded = false;
@@ -84,7 +86,8 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
         '${_latController.text}|${_lngController.text}|'
         '${_clientController.text}|${_contractorController.text}|'
         '${_supervisorController.text}|${_managerController.text}|'
-        '$_logoPath|$_clearLogo|$_showWeather|$_showCoordinates|$_useCustomCoords';
+        '$_logoPath|$_clearLogo|$_showWeather|${_addressDetailLevel.name}|'
+        '$_showCoordinates|$_useCustomCoords';
   }
 
   bool get _isDirty => _loaded && _currentSnapshot() != _initialSnapshot;
@@ -125,6 +128,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       _managerController.text = current?.manager ?? '';
       _logoPath = current?.logoPath;
       _showWeather = settings.showWeather;
+      _addressDetailLevel = settings.addressDetailLevel;
       _showCoordinates = settings.showCoordinates;
       _useCustomCoords = settings.useCustomCoordinates;
       if (settings.customLat != null) {
@@ -187,6 +191,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       final loc = await ref.read(locationServiceProvider).resolveLocation(
             projectPresetAddress: _addressController.text.trim(),
             requestPermissionIfNeeded: true,
+            addressDetailLevel: _addressDetailLevel,
           );
       if (!mounted) return;
       if (loc.wgs84Lat != null && loc.wgs84Lng != null) {
@@ -303,6 +308,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       await ref.read(appSettingsProvider.notifier).updateSettings(
             curSettings.copyWith(
               showWeather: _showWeather,
+              addressDetailLevel: _addressDetailLevel,
               showCoordinates: _showCoordinates,
               useCustomCoordinates: _useCustomCoords,
               customLat: isLatValid ? parsedLat : null,
@@ -573,7 +579,48 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
           ),
           const SizedBox(height: 12),
 
-          // 3. 经纬度配置卡片
+          // 3. 定位地址精简度配置卡片
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    '定位地址精简度',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<AddressDetailLevel>(
+                      segments: <ButtonSegment<AddressDetailLevel>>[
+                        for (final level in AddressDetailLevel.values)
+                          ButtonSegment<AddressDetailLevel>(
+                            value: level,
+                            label: Text(level.label),
+                          ),
+                      ],
+                      selected: <AddressDetailLevel>{_addressDetailLevel},
+                      onSelectionChanged: (set) {
+                        setState(() => _addressDetailLevel = set.first);
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _addressDetailLevel.description,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // 4. 经纬度配置卡片
           Card(
             child: Padding(
               padding: const EdgeInsets.all(14),

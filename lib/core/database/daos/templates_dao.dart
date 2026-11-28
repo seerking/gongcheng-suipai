@@ -166,4 +166,36 @@ class TemplatesDao extends DatabaseAccessor<AppDatabase>
       }
     });
   }
+
+  /// 数据库 v1 -> v2 一次性迁移：将旧版预置模板尚未修改过的默认圆角（12/14/10）平滑升级为 22/24/20。
+  Future<void> migratePresetBorderRadiusToV2() async {
+    const legacyToNext = <String, (double, double)>{
+      PresetTemplates.standardId: (12.0, 22.0),
+      PresetTemplates.enterpriseId: (14.0, 24.0),
+      PresetTemplates.portraitSpecialId: (10.0, 20.0),
+    };
+
+    await transaction(() async {
+      final rows = await select(templates).get();
+      for (final row in rows) {
+        final pair = legacyToNext[row.id];
+        if (pair == null) continue;
+        try {
+          final decoded = jsonDecode(row.configJson);
+          if (decoded is! Map<String, dynamic>) continue;
+          final style = decoded['style'];
+          if (style is! Map) continue;
+          final curRadius = style['borderRadius'];
+          if (curRadius is num && (curRadius.toDouble() - pair.$1).abs() < 0.01) {
+            style['borderRadius'] = pair.$2;
+            await (update(templates)..where((t) => t.id.equals(row.id))).write(
+              TemplatesCompanion(
+                configJson: Value(jsonEncode(decoded)),
+              ),
+            );
+          }
+        } catch (_) {}
+      }
+    });
+  }
 }

@@ -204,6 +204,7 @@ class PhotoCapturePipeline {
     required String partName,
     required String remark,
     bool syncToGallery = true,
+    AddressDetailLevel addressDetailLevel = AddressDetailLevel.standard,
     void Function(int current, int total)? onProgress,
   }) async {
     final successes = <CapturePipelineResult>[];
@@ -218,17 +219,20 @@ class PhotoCapturePipeline {
 
         LocationResult location;
         if (exif.wgs84Lat != null && exif.wgs84Lng != null) {
-          final geocoded = await geocodingService.reverseGeocode(
+          final structured = await geocodingService.reverseGeocodeStructured(
             wgs84Lat: exif.wgs84Lat!,
             wgs84Lng: exif.wgs84Lng!,
             timeout: const Duration(seconds: 2),
           );
-          final trimmedAddr = geocoded?.trim() ?? '';
+          final trimmedAddr = structured != null
+              ? AddressFormatter.format(structured, addressDetailLevel).trim()
+              : '';
           if (trimmedAddr.isNotEmpty) {
             location = LocationResult(
               wgs84Lat: exif.wgs84Lat,
               wgs84Lng: exif.wgs84Lng,
               addressText: trimmedAddr,
+              structuredAddress: structured,
               locationSource: LocationSourceType.liveGps,
             );
           } else if (project.address.trim().isNotEmpty) {

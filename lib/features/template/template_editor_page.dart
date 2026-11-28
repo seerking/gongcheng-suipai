@@ -869,6 +869,18 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
           ),
           onChangeEnd: (_) => _commitConfig(_workingConfig),
         ),
+        Text('卡片圆角（基准短边 1080）：${style.borderRadius.round()}'),
+        Slider(
+          value: style.borderRadius.clamp(0.0, 48.0),
+          min: 0.0,
+          max: 48.0,
+          onChanged: (v) => _updateLiveConfigWithoutHistory(
+            _workingConfig.copyWith(
+              style: style.copyWith(borderRadius: v),
+            ),
+          ),
+          onChangeEnd: (_) => _commitConfig(_workingConfig),
+        ),
         Text('整体不透明度：${(layout.opacity * 100).round()}%'),
         Slider(
           value: layout.opacity.clamp(0.2, 1.0),

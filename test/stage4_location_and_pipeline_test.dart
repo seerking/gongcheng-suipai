@@ -187,4 +187,161 @@ void main() {
       }
     });
   });
+
+  group('AddressFormatter & AddressDetailLevel Tests', () {
+    test('Formats structured Chinese addresses accurately across all 3 levels', () {
+      const nanjing = GeocodedAddress(
+        adminArea: '江苏省',
+        locality: '南京市',
+        subLocality: '江宁区',
+        thoroughfare: '天印大道',
+        subThoroughfare: '1288号',
+        featureName: '宏运大厦',
+        addressLine: '中国江苏省南京市江宁区东山街道天印大道1288号靠近宏运大厦南门约50米',
+      );
+      expect(
+        AddressFormatter.format(nanjing, AddressDetailLevel.minimal),
+        '南京市江宁区',
+      );
+      expect(
+        AddressFormatter.format(nanjing, AddressDetailLevel.standard),
+        '南京市江宁区天印大道',
+      );
+      expect(
+        AddressFormatter.format(nanjing, AddressDetailLevel.detailed),
+        '江苏省南京市江宁区东山街道天印大道1288号靠近宏运大厦南门约50米',
+      );
+
+      // 直辖市（adminArea 与 locality 相同）不重复拼接
+      const beijing = GeocodedAddress(
+        adminArea: '北京市',
+        locality: '北京市',
+        subLocality: '朝阳区',
+        thoroughfare: '建国路',
+        addressLine: '中国北京市北京市朝阳区建国门外街道建国路88号SOHO现代城附近',
+      );
+      expect(
+        AddressFormatter.format(beijing, AddressDetailLevel.minimal),
+        '北京市朝阳区',
+      );
+      expect(
+        AddressFormatter.format(beijing, AddressDetailLevel.standard),
+        '北京市朝阳区建国路',
+      );
+      expect(
+        AddressFormatter.format(beijing, AddressDetailLevel.detailed),
+        '北京市朝阳区建国门外街道建国路88号SOHO现代城附近',
+      );
+    });
+
+    test('Formats raw verbose address lines cleanly for urban, county, and rural sites',
+        () {
+      const xian = '中国陕西省西安市雁塔区丈八沟街道科技二路68号西安软件园附近约30米(南门)';
+      expect(
+        AddressFormatter.formatRawAddress(xian, AddressDetailLevel.minimal),
+        '西安市雁塔区',
+      );
+      expect(
+        AddressFormatter.formatRawAddress(xian, AddressDetailLevel.standard),
+        '西安市雁塔区科技二路',
+      );
+
+      // 单字县名与农村工地（无路名）
+      const rural = '中国河北省保定市易县南张镇沙河营村靠近村委会约100米';
+      expect(
+        AddressFormatter.formatRawAddress(rural, AddressDetailLevel.minimal),
+        '保定市易县',
+      );
+      expect(
+        AddressFormatter.formatRawAddress(rural, AddressDetailLevel.standard),
+        '保定市易县南张镇沙河营村',
+      );
+
+      // 仅有街道无路名
+      const subdistrictOnly = '中国广东省深圳市南山区粤海街道附近约80米';
+      expect(
+        AddressFormatter.formatRawAddress(
+          subdistrictOnly,
+          AddressDetailLevel.standard,
+        ),
+        '深圳市南山区粤海街道',
+      );
+    });
+
+    test('LocationService respects addressDetailLevel and re-formats cached structured address',
+        () async {
+      var now = DateTime(2026, 11, 28, 12, 0, 0);
+      var failLive = false;
+      final service = LocationService(
+        geocodingService: _FakeGeocodingService(
+          '中国江苏省南京市江宁区东山街道天印大道1288号靠近宏运大厦约50米',
+        ),
+        clock: () => now,
+        livePositionFetcher: () async =>
+            failLive ? null : _makePosition(31.95, 118.84),
+      );
+
+      final rStandard = await service.resolveLocation(
+        addressDetailLevel: AddressDetailLevel.standard,
+      );
+      expect(rStandard.addressText, '南京市江宁区天印大道');
+      expect(rStandard.structuredAddress, isNotNull);
+
+      // 缓存命中时切到极简档位可直接重排，无需重新定位
+      failLive = true;
+      now = now.add(const Duration(minutes: 1));
+      final rMinimal = await service.resolveLocation(
+        addressDetailLevel: AddressDetailLevel.minimal,
+      );
+      expect(rMinimal.locationSource, LocationSourceType.cachedGps);
+      expect(rMinimal.addressText, '南京市江宁区');
+    });
+
+    test('isBetterPosition prefers finer accuracy and coarse cache expires in 30s',
+        () async {
+      final gpsFix = Position(
+        longitude: 118.84,
+        latitude: 31.95,
+        timestamp: DateTime(2026, 11, 28, 12, 0, 0),
+        accuracy: 8.0,
+        altitude: 0,
+        altitudeAccuracy: 0,
+        heading: 0,
+        headingAccuracy: 0,
+        speed: 0,
+        speedAccuracy: 0,
+      );
+      final cellFix = Position(
+        longitude: 118.845,
+        latitude: 31.955,
+        timestamp: DateTime(2026, 11, 28, 12, 0, 5),
+        accuracy: 250.0,
+        altitude: 0,
+        altitudeAccuracy: 0,
+        heading: 0,
+        headingAccuracy: 0,
+        speed: 0,
+        speedAccuracy: 0,
+      );
+      expect(LocationService.isBetterPosition(gpsFix, cellFix), isTrue);
+      expect(LocationService.isBetterPosition(cellFix, gpsFix), isFalse);
+
+      // 粗略定位（250m > 80m）缓存 30 秒后即过期，不再继续漂移 5 分钟
+      var now = DateTime(2026, 11, 28, 12, 0, 0);
+      var failLive = false;
+      final service = LocationService(
+        geocodingService: _FakeGeocodingService('南京市江宁区天印大道'),
+        clock: () => now,
+        livePositionFetcher: () async => failLive ? null : cellFix,
+      );
+
+      final r1 = await service.resolveLocation(projectPresetAddress: '工地预设地址');
+      expect(r1.locationSource, LocationSourceType.liveGps);
+
+      failLive = true;
+      now = now.add(const Duration(seconds: 45));
+      final r2 = await service.resolveLocation(projectPresetAddress: '工地预设地址');
+      expect(r2.locationSource, LocationSourceType.projectPreset);
+    });
+  });
 }

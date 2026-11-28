@@ -4,14 +4,16 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
+import '../../core/location/geocoding_service.dart';
 import '../../core/storage/app_storage_service.dart';
 
-/// 应用持久化的系统设置与当前水印扩展字段（天气、自定义经纬度）。
+/// 应用持久化的系统设置与当前水印扩展字段（天气、定位地址精简度、自定义经纬度）。
 class AppSettingsModel {
   const AppSettingsModel({
     this.autoSyncToGallery = true,
     this.showWeather = true,
     this.weatherText = '',
+    this.addressDetailLevel = AddressDetailLevel.standard,
     this.showCoordinates = true,
     this.useCustomCoordinates = false,
     this.customLat,
@@ -34,6 +36,9 @@ class AppSettingsModel {
       autoSyncToGallery: json['autoSyncToGallery'] as bool? ?? true,
       showWeather: json['showWeather'] as bool? ?? true,
       weatherText: json['weatherText'] as String? ?? '',
+      addressDetailLevel: AddressDetailLevel.fromString(
+        json['addressDetailLevel'] as String?,
+      ),
       showCoordinates: json['showCoordinates'] as bool? ?? true,
       useCustomCoordinates: json['useCustomCoordinates'] as bool? ?? false,
       customLat: validLat,
@@ -44,6 +49,7 @@ class AppSettingsModel {
   final bool autoSyncToGallery;
   final bool showWeather;
   final String weatherText;
+  final AddressDetailLevel addressDetailLevel;
   final bool showCoordinates;
   final bool useCustomCoordinates;
   final double? customLat;
@@ -53,6 +59,7 @@ class AppSettingsModel {
     bool? autoSyncToGallery,
     bool? showWeather,
     String? weatherText,
+    AddressDetailLevel? addressDetailLevel,
     bool? showCoordinates,
     bool? useCustomCoordinates,
     double? customLat,
@@ -63,6 +70,7 @@ class AppSettingsModel {
       autoSyncToGallery: autoSyncToGallery ?? this.autoSyncToGallery,
       showWeather: showWeather ?? this.showWeather,
       weatherText: weatherText ?? this.weatherText,
+      addressDetailLevel: addressDetailLevel ?? this.addressDetailLevel,
       showCoordinates: showCoordinates ?? this.showCoordinates,
       useCustomCoordinates: useCustomCoordinates ?? this.useCustomCoordinates,
       customLat: clearCustomCoords ? null : (customLat ?? this.customLat),
@@ -74,6 +82,7 @@ class AppSettingsModel {
         'autoSyncToGallery': autoSyncToGallery,
         'showWeather': showWeather,
         'weatherText': weatherText,
+        'addressDetailLevel': addressDetailLevel.name,
         'showCoordinates': showCoordinates,
         'useCustomCoordinates': useCustomCoordinates,
         'customLat': customLat,

@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/camera/camera_controller_manager.dart';
 import '../../core/database/app_database.dart';
+import '../../core/location/geocoding_service.dart';
 import '../../core/location/location_service.dart';
 import '../../core/location/weather_service.dart';
 import '../../core/watermark/engine/watermark_preview_widget.dart';
@@ -194,9 +195,11 @@ class _CameraPageState extends ConsumerState<CameraPage>
       _locating = true;
     });
     final currentProject = ref.read(currentProjectProvider).asData?.value;
+    final detailLevel = ref.read(appSettingsProvider).addressDetailLevel;
     final res = await ref.read(locationServiceProvider).resolveLocation(
           projectPresetAddress: currentProject?.address,
           requestPermissionIfNeeded: requestPermission,
+          addressDetailLevel: detailLevel,
         );
     if (!mounted) return;
     setState(() {
@@ -314,7 +317,23 @@ class _CameraPageState extends ConsumerState<CameraPage>
     LocationResult base;
     if (_location.locationSource == LocationSourceType.liveGps ||
         _location.locationSource == LocationSourceType.cachedGps) {
-      base = _location;
+      final formattedAddr = _location.structuredAddress != null
+          ? AddressFormatter.format(
+              _location.structuredAddress!,
+              settings.addressDetailLevel,
+            ).trim()
+          : _location.addressText;
+      base = LocationResult(
+        wgs84Lat: _location.wgs84Lat,
+        wgs84Lng: _location.wgs84Lng,
+        addressText:
+            formattedAddr.isNotEmpty ? formattedAddr : _location.addressText,
+        structuredAddress: _location.structuredAddress,
+        locationSource: _location.locationSource,
+        permissionDenied: _location.permissionDenied,
+        serviceDisabled: _location.serviceDisabled,
+        failureReason: _location.failureReason,
+      );
     } else {
       final preset = (project?.address ?? '').trim();
       if (preset.isNotEmpty) {
@@ -335,6 +354,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
         wgs84Lat: null,
         wgs84Lng: null,
         addressText: base.addressText,
+        structuredAddress: base.structuredAddress,
         locationSource: base.locationSource,
         permissionDenied: base.permissionDenied,
         serviceDisabled: base.serviceDisabled,
@@ -349,6 +369,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
         wgs84Lat: settings.customLat,
         wgs84Lng: settings.customLng,
         addressText: base.addressText,
+        structuredAddress: base.structuredAddress,
         locationSource: base.locationSource == LocationSourceType.failed
             ? LocationSourceType.projectPreset
             : base.locationSource,
@@ -578,7 +599,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
     });
 
     try {
-      final autoSync = ref.read(appSettingsProvider).autoSyncToGallery;
+      final settings = ref.read(appSettingsProvider);
       final batchResult =
           await ref.read(photoCapturePipelineProvider).importAndStampFromGallery(
                 pickedFiles: picked,
@@ -586,7 +607,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
                 template: template,
                 partName: partText,
                 remark: remarkText,
-                syncToGallery: autoSync,
+                syncToGallery: settings.autoSyncToGallery,
+                addressDetailLevel: settings.addressDetailLevel,
               );
       if (!mounted) return;
       final msg = batchResult.failureCount == 0

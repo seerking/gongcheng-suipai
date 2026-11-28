@@ -158,6 +158,42 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
+                "reverseGeocodeStructured" -> {
+                    val lat = call.argument<Double>("lat")
+                    val lng = call.argument<Double>("lng")
+                    if (lat == null || lng == null) {
+                        result.error("INVALID_ARGS", "Missing lat/lng", null)
+                        return@setMethodCallHandler
+                    }
+                    if (!Geocoder.isPresent()) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    val geocoder = Geocoder(applicationContext, Locale.CHINA)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        geocoder.getFromLocation(lat, lng, 1, object : Geocoder.GeocodeListener {
+                            override fun onGeocode(addresses: MutableList<Address>) {
+                                val data = addressToMap(addresses.firstOrNull())
+                                mainHandler.post { result.success(data) }
+                            }
+
+                            override fun onError(errorMessage: String?) {
+                                mainHandler.post { result.success(null) }
+                            }
+                        })
+                    } else {
+                        ioExecutor.execute {
+                            try {
+                                @Suppress("DEPRECATION")
+                                val addresses = geocoder.getFromLocation(lat, lng, 1)
+                                val data = addressToMap(addresses?.firstOrNull())
+                                mainHandler.post { result.success(data) }
+                            } catch (_: Exception) {
+                                mainHandler.post { result.success(null) }
+                            }
+                        }
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
@@ -402,6 +438,20 @@ class MainActivity : FlutterActivity() {
             addr.featureName
         ).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         return if (parts.isEmpty()) null else parts.joinToString("")
+    }
+
+    private fun addressToMap(addr: Address?): Map<String, String?>? {
+        if (addr == null) return null
+        val map = mapOf(
+            "adminArea" to addr.adminArea?.trim(),
+            "locality" to addr.locality?.trim(),
+            "subLocality" to addr.subLocality?.trim(),
+            "thoroughfare" to addr.thoroughfare?.trim(),
+            "subThoroughfare" to addr.subThoroughfare?.trim(),
+            "featureName" to addr.featureName?.trim(),
+            "addressLine" to addr.getAddressLine(0)?.trim()
+        )
+        return if (map.values.all { it.isNullOrEmpty() }) null else map
     }
 
     private fun saveImageToCameraAlbum(filePath: String): Boolean {

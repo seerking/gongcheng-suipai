@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -377,6 +378,74 @@ void main() {
       );
       expect(find.text('标题/单位背景颜色'), findsOneWidget);
       expect(find.text('标题/单位背景不透明度：90%'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('卡片圆角（基准短边 1080）：22'),
+        150,
+        scrollable: styleList,
+      );
+      expect(find.text('卡片圆角（基准短边 1080）：22'), findsOneWidget);
+    });
+
+    test('Preset borderRadius defaults to 22/24/20 and v2 migration preserves custom values',
+        () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      try {
+        final std = (await db.templatesDao.getTemplateById(PresetTemplates.standardId))!;
+        final ent = (await db.templatesDao.getTemplateById(PresetTemplates.enterpriseId))!;
+        final por = (await db.templatesDao.getTemplateById(PresetTemplates.portraitSpecialId))!;
+        final min = (await db.templatesDao.getTemplateById(PresetTemplates.minimalId))!;
+
+        expect(WatermarkTemplateConfig.fromJsonString(std.configJson).style.borderRadius, 22.0);
+        expect(WatermarkTemplateConfig.fromJsonString(ent.configJson).style.borderRadius, 24.0);
+        expect(WatermarkTemplateConfig.fromJsonString(por.configJson).style.borderRadius, 20.0);
+        expect(WatermarkTemplateConfig.fromJsonString(min.configJson).style.borderRadius, 0.0);
+
+        // 模拟旧版 12.0（应迁移至 22.0）与用户自定义的 34.0（应保留不动）
+        final legacyStd = WatermarkTemplateConfig.fromJsonString(std.configJson);
+        await db.templatesDao.updateTemplate(
+          TemplatesCompanion(
+            id: Value(std.id),
+            configJson: Value(
+              legacyStd
+                  .copyWith(style: legacyStd.style.copyWith(borderRadius: 12.0))
+                  .toJsonString(),
+            ),
+          ),
+        );
+        final customEnt = WatermarkTemplateConfig.fromJsonString(ent.configJson);
+        await db.templatesDao.updateTemplate(
+          TemplatesCompanion(
+            id: Value(ent.id),
+            configJson: Value(
+              customEnt
+                  .copyWith(style: customEnt.style.copyWith(borderRadius: 34.0))
+                  .toJsonString(),
+            ),
+          ),
+        );
+
+        await db.templatesDao.migratePresetBorderRadiusToV2();
+
+        final migratedStd =
+            (await db.templatesDao.getTemplateById(PresetTemplates.standardId))!;
+        final preservedEnt =
+            (await db.templatesDao.getTemplateById(PresetTemplates.enterpriseId))!;
+        expect(
+          WatermarkTemplateConfig.fromJsonString(migratedStd.configJson)
+              .style
+              .borderRadius,
+          22.0,
+        );
+        expect(
+          WatermarkTemplateConfig.fromJsonString(preservedEnt.configJson)
+              .style
+              .borderRadius,
+          34.0,
+        );
+      } finally {
+        await db.close();
+      }
     });
   });
 }

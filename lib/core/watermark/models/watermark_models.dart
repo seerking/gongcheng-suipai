@@ -85,7 +85,7 @@ class WatermarkStyle {
         baseFontSize: 32.0,
         titleFontSize: 38.0,
         fontWeightName: 'normal',
-        borderRadius: 12.0,
+        borderRadius: 22.0,
         padding: 20.0,
         lineSpacing: 1.35,
         textShadow: true,

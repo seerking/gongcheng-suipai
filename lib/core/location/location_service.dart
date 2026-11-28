@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,6 +23,7 @@ class LocationResult {
     this.wgs84Lng,
     required this.addressText,
     required this.locationSource,
+    this.structuredAddress,
     this.permissionDenied = false,
     this.serviceDisabled = false,
     this.failureReason,
@@ -31,6 +33,9 @@ class LocationResult {
   final double? wgs84Lng;
   final String addressText;
   final String locationSource;
+
+  /// 结构化逆地理结果（用于离线即时切换极简/标准/详细显示档位）。
+  final GeocodedAddress? structuredAddress;
   final bool permissionDenied;
   final bool serviceDisabled;
   final String? failureReason;
@@ -40,19 +45,23 @@ class _CachedPosition {
   const _CachedPosition({
     required this.lat,
     required this.lng,
+    required this.accuracy,
     required this.addressText,
+    this.structuredAddress,
     required this.timestamp,
   });
 
   final double lat;
   final double lng;
+  final double accuracy;
   final String addressText;
+  final GeocodedAddress? structuredAddress;
   final DateTime timestamp;
 }
 
 /// 4 秒超时定位与四级降级调度服务（遵守红线 5）：
-/// 1. 实时定位 (`live_gps`)：Android 强制优先走原生 `LocationManager`（不依赖 Google Play 服务，适配国内安卓机）
-/// 2. 最近 5 分钟内有效缓存定位 (`cached_gps`)：含应用内存缓存与系统 `getLastKnownPosition`
+/// 1. 实时定位 (`live_gps`)：Android 并发启用卫星 GPS（高精度）与网络定位（室内兜底），择优取精度更高者
+/// 2. 最近 5 分钟内有效缓存定位 (`cached_gps`)：高精度缓存保留 5 分钟，粗略基站缓存仅保留 30 秒
 /// 3. 当前项目预设地址 (`project_preset`)
 /// 4. 定位失败 (`failed`，标注“定位失败”)
 class LocationService {
@@ -64,6 +73,9 @@ class LocationService {
 
   static const Duration locationTimeout = Duration(seconds: 4);
   static const Duration cacheMaxAge = Duration(minutes: 5);
+  static const Duration coarseCacheMaxAge = Duration(seconds: 30);
+  static const double coarseAccuracyThresholdMeters = 80.0;
+  static const double highAccuracyShortCircuitMeters = 35.0;
 
   final GeocodingService geocodingService;
   final Future<Position?> Function()? livePositionFetcher;
@@ -71,10 +83,26 @@ class LocationService {
 
   _CachedPosition? _cache;
 
+  static String _formatResolved(
+    GeocodedAddress? structured,
+    AddressDetailLevel? detailLevel,
+  ) {
+    if (structured == null || structured.isEmpty) return '';
+    if (detailLevel != null) {
+      return AddressFormatter.format(structured, detailLevel).trim();
+    }
+    if (structured.hasStructuredFields) {
+      return AddressFormatter.format(structured, AddressDetailLevel.standard)
+          .trim();
+    }
+    return (structured.addressLine ?? '').trim();
+  }
+
   /// 执行一次定位调度，最长阻塞不超过 4 秒（绝不阻塞拍照）。
   Future<LocationResult> resolveLocation({
     String? projectPresetAddress,
     bool requestPermissionIfNeeded = false,
+    AddressDetailLevel? addressDetailLevel,
   }) async {
     final stopwatch = Stopwatch()..start();
     Duration remainingBudget() {
@@ -120,26 +148,29 @@ class LocationService {
 
       if (position != null) {
         final geocodeBudget = remainingBudget();
-        String? resolvedAddress;
+        GeocodedAddress? structured;
         if (geocodeBudget > Duration.zero) {
-          resolvedAddress = await geocodingService.reverseGeocode(
+          structured = await geocodingService.reverseGeocodeStructured(
             wgs84Lat: position.latitude,
             wgs84Lng: position.longitude,
             timeout: geocodeBudget,
           );
         }
-        final trimmedAddr = resolvedAddress?.trim() ?? '';
+        final trimmedAddr = _formatResolved(structured, addressDetailLevel);
         if (trimmedAddr.isNotEmpty) {
           _cache = _CachedPosition(
             lat: position.latitude,
             lng: position.longitude,
+            accuracy: position.accuracy,
             addressText: trimmedAddr,
+            structuredAddress: structured,
             timestamp: _clock(),
           );
           return LocationResult(
             wgs84Lat: position.latitude,
             wgs84Lng: position.longitude,
             addressText: trimmedAddr,
+            structuredAddress: structured,
             locationSource: LocationSourceType.liveGps,
           );
         }
@@ -163,13 +194,27 @@ class LocationService {
       failureReason ??= '定位超时或信号不可用';
     }
 
-    // 降级 2A：最近 5 分钟内应用内存缓存定位
+    // 降级 2A：应用内存缓存定位（高精度保留 5 分钟，粗略基站定位仅保留 30 秒防持续飘移）
     final cached = _cache;
-    if (cached != null && _clock().difference(cached.timestamp) <= cacheMaxAge) {
+    final effectiveCacheMaxAge = cached != null &&
+            cached.accuracy > coarseAccuracyThresholdMeters
+        ? coarseCacheMaxAge
+        : cacheMaxAge;
+    if (cached != null &&
+        _clock().difference(cached.timestamp) <= effectiveCacheMaxAge) {
+      final cachedFormatted = cached.structuredAddress != null &&
+              addressDetailLevel != null
+          ? AddressFormatter.format(
+              cached.structuredAddress!,
+              addressDetailLevel,
+            ).trim()
+          : cached.addressText;
       return LocationResult(
         wgs84Lat: cached.lat,
         wgs84Lng: cached.lng,
-        addressText: cached.addressText,
+        addressText:
+            cachedFormatted.isNotEmpty ? cachedFormatted : cached.addressText,
+        structuredAddress: cached.structuredAddress,
         locationSource: LocationSourceType.cachedGps,
         permissionDenied: permissionDenied,
         serviceDisabled: serviceDisabled,
@@ -188,20 +233,21 @@ class LocationService {
         final age = _clock().difference(sysLast.timestamp);
         if (age <= cacheMaxAge) {
           final geocodeBudget = remainingBudget();
-          String? resolvedAddress;
+          GeocodedAddress? structured;
           if (geocodeBudget > Duration.zero) {
-            resolvedAddress = await geocodingService.reverseGeocode(
+            structured = await geocodingService.reverseGeocodeStructured(
               wgs84Lat: sysLast.latitude,
               wgs84Lng: sysLast.longitude,
               timeout: geocodeBudget,
             );
           }
-          final trimmedAddr = resolvedAddress?.trim() ?? '';
+          final trimmedAddr = _formatResolved(structured, addressDetailLevel);
           if (trimmedAddr.isNotEmpty) {
             return LocationResult(
               wgs84Lat: sysLast.latitude,
               wgs84Lng: sysLast.longitude,
               addressText: trimmedAddr,
+              structuredAddress: structured,
               locationSource: LocationSourceType.cachedGps,
             );
           }
@@ -245,66 +291,100 @@ class LocationService {
     );
   }
 
-  /// 兼容国内无 GMS 设备的原生定位策略：优先使用 Android 原生 LocationManager。
-  Future<Position?> _fetchAndroidFriendlyPosition(Duration totalBudget) async {
-    if (totalBudget <= Duration.zero) return null;
-    if (Platform.isAndroid) {
-      final primaryBudget = totalBudget > const Duration(milliseconds: 2500)
-          ? const Duration(milliseconds: 2500)
-          : totalBudget;
-      final sw = Stopwatch()..start();
-      try {
-        return await Geolocator.getCurrentPosition(
-          locationSettings: AndroidSettings(
-            accuracy: LocationAccuracy.medium,
-            forceLocationManager: true,
-            timeLimit: primaryBudget,
-          ),
-        ).timeout(primaryBudget);
-      } catch (_) {
-        final fallbackBudget = totalBudget - sw.elapsed;
-        if (fallbackBudget <= const Duration(milliseconds: 300)) {
-          return null;
-        }
-        // 若 LocationManager 超时，再在剩余预算内快速尝试默认 FusedLocationProvider
-        try {
-          return await Geolocator.getCurrentPosition(
-            locationSettings: AndroidSettings(
-              accuracy: LocationAccuracy.low,
-              forceLocationManager: false,
-              timeLimit: fallbackBudget,
-            ),
-          ).timeout(fallbackBudget);
-        } catch (_) {
-          return null;
-        }
-      }
+  /// 判断新定位 [candidate] 是否比已有定位 [current] 更准确（精度米数更小优先）。
+  static bool isBetterPosition(Position candidate, Position current) {
+    final candAcc = candidate.accuracy;
+    final currAcc = current.accuracy;
+    final candValid = candAcc.isFinite && candAcc > 0;
+    final currValid = currAcc.isFinite && currAcc > 0;
+    if (candValid && !currValid) return true;
+    if (!candValid && currValid) return false;
+    if (candValid && currValid && (candAcc - currAcc).abs() > 1.0) {
+      return candAcc < currAcc;
     }
-
-    try {
-      return await Geolocator.getCurrentPosition(
-        locationSettings: LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: totalBudget,
-        ),
-      ).timeout(totalBudget);
-    } catch (_) {
-      return null;
-    }
+    return candidate.timestamp.isAfter(current.timestamp);
   }
 
-  Future<Position?> _fetchSystemLastKnownPosition() async {
-    try {
-      return await Geolocator.getLastKnownPosition(
-        forceAndroidLocationManager: Platform.isAndroid,
-      );
-    } catch (_) {
+  /// 兼容国内无 GMS 设备的原生高精度定位策略：
+  /// 并发启用 Android 原生卫星 GPS（`LocationAccuracy.high`）与网络定位（`LocationAccuracy.medium`），
+  /// 优先采用高精度结果（`<= 35m` 立即返回），避免仅走基站/Wi-Fi 导致几百米飘移。
+  Future<Position?> _fetchAndroidFriendlyPosition(Duration totalBudget) async {
+    if (totalBudget <= Duration.zero) return null;
+    if (!Platform.isAndroid) {
       try {
-        return await Geolocator.getLastKnownPosition();
+        return await Geolocator.getCurrentPosition(
+          locationSettings: LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: totalBudget,
+          ),
+        ).timeout(totalBudget);
       } catch (_) {
         return null;
       }
     }
+
+    // 为逆地理编码预留至少 1200ms，定位阶段最多占用 2800ms
+    final posBudget = totalBudget > const Duration(milliseconds: 2800)
+        ? const Duration(milliseconds: 2800)
+        : totalBudget;
+
+    final gpsFuture = Geolocator.getCurrentPosition(
+      locationSettings: AndroidSettings(
+        accuracy: LocationAccuracy.high,
+        forceLocationManager: true,
+        timeLimit: posBudget,
+      ),
+    ).timeout(posBudget).then<Position?>((p) => p).catchError((_) => null);
+
+    final netFuture = Geolocator.getCurrentPosition(
+      locationSettings: AndroidSettings(
+        accuracy: LocationAccuracy.medium,
+        forceLocationManager: true,
+        timeLimit: posBudget,
+      ),
+    ).timeout(posBudget).then<Position?>((p) => p).catchError((_) => null);
+
+    final completer = Completer<Position?>();
+    Position? best;
+    var pending = 2;
+
+    void consider(Position? p) {
+      if (p != null) {
+        if (best == null || isBetterPosition(p, best!)) {
+          best = p;
+        }
+        if (!completer.isCompleted &&
+            p.accuracy.isFinite &&
+            p.accuracy > 0 &&
+            p.accuracy <= highAccuracyShortCircuitMeters) {
+          completer.complete(best);
+        }
+      }
+      pending--;
+      if (pending == 0 && !completer.isCompleted) {
+        completer.complete(best);
+      }
+    }
+
+    unawaited(gpsFuture.then(consider));
+    unawaited(netFuture.then(consider));
+
+    return completer.future.timeout(posBudget, onTimeout: () => best);
+  }
+
+  Future<Position?> _fetchSystemLastKnownPosition() async {
+    Position? best;
+    for (final forceLm in Platform.isAndroid ? const [true, false] : const [false]) {
+      try {
+        final pos = await Geolocator.getLastKnownPosition(
+          forceAndroidLocationManager: forceLm,
+        );
+        if (pos != null && (best == null || isBetterPosition(pos, best))) {
+          best = pos;
+        }
+      } catch (_) {}
+    }
+    return best;
   }
 
   Future<bool> openAppSettings() => Geolocator.openAppSettings();
