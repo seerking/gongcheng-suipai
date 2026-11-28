@@ -104,6 +104,47 @@ jobs:
               --generate-notes
           fi
 
+      - name: Deploy APK and latest.json to download mirror (dl.0910.men)
+        env:
+          MIRROR_HOST: ${{ secrets.DEPLOY_MIRROR_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_KEY || secrets.DEPLOY_SSH_KEY }}
+          MIRROR_DIR: ${{ secrets.DEPLOY_MIRROR_PATH || '/var/www/dl/downloads/gongcheng-suipai' }}
+        run: |
+          if [ -z "$MIRROR_HOST" ]; then
+            echo "DEPLOY_MIRROR_HOST not configured; skipping mirror upload."
+            exit 0
+          fi
+          PORT="${DEPLOY_PORT:-22}"
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf "%s\n" "$DEPLOY_SSH_KEY" > ~/.ssh/mirror_key
+          chmod 600 ~/.ssh/mirror_key
+          SSH_OPTS="-i ~/.ssh/mirror_key -p ${PORT} -o ConnectTimeout=25 -o ServerAliveInterval=15 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          SCP_OPTS="-i ~/.ssh/mirror_key -P ${PORT} -o ConnectTimeout=25 -o ServerAliveInterval=15 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          for attempt in 1 2 3; do
+            echo "mirror deploy attempt ${attempt}/3..."
+            if ssh ${SSH_OPTS} "${DEPLOY_USER}@${MIRROR_HOST}" "mkdir -p '${MIRROR_DIR}'" \
+              && scp ${SCP_OPTS} "${APK_NAME}" "${DEPLOY_USER}@${MIRROR_HOST}:${MIRROR_DIR}/${APK_NAME}.tmp" \
+              && scp ${SCP_OPTS} "latest.json" "${DEPLOY_USER}@${MIRROR_HOST}:${MIRROR_DIR}/latest.json.tmp" \
+              && ssh ${SSH_OPTS} "${DEPLOY_USER}@${MIRROR_HOST}" "
+                set -e
+                cd '${MIRROR_DIR}'
+                mv -f '${APK_NAME}.tmp' '${APK_NAME}'
+                mv -f 'latest.json.tmp' 'latest.json'
+                ln -sfn '${APK_NAME}' 'latest.apk'
+                ls -1t gongcheng-suipai-v*-arm64.apk | tail -n +4 | xargs -r rm -f
+              "; then
+              rm -f ~/.ssh/mirror_key
+              echo "Mirror upload OK: ${MIRROR_HOST}:${MIRROR_DIR}"
+              exit 0
+            fi
+            echo "mirror attempt ${attempt} failed; retrying in 10s..."
+            sleep 10
+          done
+          rm -f ~/.ssh/mirror_key
+          echo "::error::mirror upload failed after 3 attempts"; exit 1
+
       - name: Deploy APK and latest.json to seerking.com via SCP
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
