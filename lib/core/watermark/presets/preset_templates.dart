@@ -96,6 +96,11 @@ class PresetTemplates {
           'visible': true,
         },
         <String, Object?>{
+          'fieldKey': 'weather',
+          'label': '当天天气',
+          'visible': true,
+        },
+        <String, Object?>{
           'fieldKey': 'address',
           'label': '拍摄地点',
           'visible': true,

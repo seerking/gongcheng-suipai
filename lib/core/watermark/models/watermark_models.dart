@@ -17,6 +17,7 @@ class WatermarkFieldKey {
   static const String contractorUnit = 'contractor_unit';
   static const String supervisorUnit = 'supervisor_unit';
   static const String manager = 'manager';
+  static const String weather = 'weather';
   static const String staticText = 'static_text';
 }
 
@@ -496,6 +497,7 @@ class WatermarkRenderContext {
     this.contractorUnit = '',
     this.supervisorUnit = '',
     this.manager = '',
+    this.weather = '',
     this.logoPath,
   });
 
@@ -519,6 +521,7 @@ class WatermarkRenderContext {
       contractorUnit: _asString(map['contractorUnit'], ''),
       supervisorUnit: _asString(map['supervisorUnit'], ''),
       manager: _asString(map['manager'], ''),
+      weather: _asString(map['weather'], ''),
       logoPath: map['logoPath'] as String?,
     );
   }
@@ -535,6 +538,7 @@ class WatermarkRenderContext {
   final String contractorUnit;
   final String supervisorUnit;
   final String manager;
+  final String weather;
   final String? logoPath;
 
   String resolveFieldValue(WatermarkField field) {
@@ -575,6 +579,8 @@ class WatermarkRenderContext {
         return supervisorUnit;
       case WatermarkFieldKey.manager:
         return manager;
+      case WatermarkFieldKey.weather:
+        return weather;
       case WatermarkFieldKey.staticText:
         return field.staticText ?? '';
       default:
@@ -595,6 +601,7 @@ class WatermarkRenderContext {
         'contractorUnit': contractorUnit,
         'supervisorUnit': supervisorUnit,
         'manager': manager,
+        'weather': weather,
         'logoPath': logoPath,
       };
 

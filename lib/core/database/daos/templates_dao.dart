@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
 
 import '../../watermark/presets/preset_templates.dart';
@@ -113,6 +115,40 @@ class TemplatesDao extends DatabaseAccessor<AppDatabase>
 
       for (final spec in PresetTemplates.all) {
         if (existingIds.contains(spec.id)) {
+          // 升级兼容：若旧版工程标准款尚未包含 weather 字段，自动无损补入
+          if (spec.id == PresetTemplates.standardId) {
+            final row = existing.firstWhere((e) => e.id == spec.id);
+            try {
+              final decoded = jsonDecode(row.configJson);
+              if (decoded is Map<String, dynamic>) {
+                final fields = decoded['fields'];
+                if (fields is List &&
+                    !fields.any(
+                      (f) => f is Map && f['fieldKey'] == 'weather',
+                    )) {
+                  final insertAt = fields.indexWhere(
+                    (f) => f is Map && f['fieldKey'] == 'shoot_time',
+                  );
+                  final weatherItem = <String, Object?>{
+                    'fieldKey': 'weather',
+                    'label': '当天天气',
+                    'visible': true,
+                  };
+                  if (insertAt >= 0) {
+                    fields.insert(insertAt + 1, weatherItem);
+                  } else {
+                    fields.add(weatherItem);
+                  }
+                  await (update(templates)..where((t) => t.id.equals(row.id)))
+                      .write(
+                    TemplatesCompanion(
+                      configJson: Value(jsonEncode(decoded)),
+                    ),
+                  );
+                }
+              }
+            } catch (_) {}
+          }
           continue;
         }
         await into(templates).insert(

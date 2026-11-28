@@ -12,8 +12,8 @@ import '../../core/database/app_database.dart';
 import '../../core/location/location_service.dart';
 import '../../core/watermark/engine/watermark_preview_widget.dart';
 import '../../core/watermark/models/watermark_models.dart';
-import '../project/project_edit_page.dart';
 import '../project/project_service.dart';
+import '../project/watermark_info_page.dart';
 import '../settings/app_settings_service.dart';
 import 'photo_capture_pipeline.dart';
 
@@ -240,10 +240,13 @@ class _CameraPageState extends ConsumerState<CameraPage>
     return templates.first;
   }
 
-  WatermarkRenderContext _buildPreviewContext(Project? project) {
-    final effectiveLocation = _resolveEffectiveLocation(project);
+  WatermarkRenderContext _buildPreviewContext(
+    Project? project,
+    AppSettingsModel settings,
+  ) {
+    final effectiveLocation = _resolveEffectiveLocation(project, settings);
     return WatermarkRenderContext(
-      projectName: project?.name ?? '未选择工程（请先在工程页新建）',
+      projectName: project?.name ?? '默认工程水印（点击顶部编辑）',
       partName: _partController.text.trim(),
       remark: _remarkController.text.trim(),
       shootTime: _now,
@@ -255,70 +258,83 @@ class _CameraPageState extends ConsumerState<CameraPage>
       contractorUnit: project?.contractorUnit ?? '',
       supervisorUnit: project?.supervisorUnit ?? '',
       manager: project?.manager ?? '',
+      weather: settings.weatherText,
       logoPath: project?.logoPath,
     );
   }
 
-  LocationResult _resolveEffectiveLocation(Project? project) {
+  LocationResult _resolveEffectiveLocation(
+    Project? project,
+    AppSettingsModel settings,
+  ) {
+    LocationResult base;
     if (_location.locationSource == LocationSourceType.liveGps ||
         _location.locationSource == LocationSourceType.cachedGps) {
-      return _location;
+      base = _location;
+    } else {
+      final preset = (project?.address ?? '').trim();
+      if (preset.isNotEmpty) {
+        base = LocationResult(
+          addressText: preset,
+          locationSource: LocationSourceType.projectPreset,
+          permissionDenied: _location.permissionDenied,
+          serviceDisabled: _location.serviceDisabled,
+          failureReason: _location.failureReason,
+        );
+      } else {
+        base = _location;
+      }
     }
-    final preset = (project?.address ?? '').trim();
-    if (preset.isNotEmpty) {
+
+    if (settings.useCustomCoordinates &&
+        settings.customLat != null &&
+        settings.customLng != null) {
       return LocationResult(
-        addressText: preset,
-        locationSource: LocationSourceType.projectPreset,
-        permissionDenied: _location.permissionDenied,
-        serviceDisabled: _location.serviceDisabled,
-        failureReason: _location.failureReason,
+        wgs84Lat: settings.customLat,
+        wgs84Lng: settings.customLng,
+        addressText: base.addressText,
+        locationSource: base.locationSource == LocationSourceType.failed
+            ? LocationSourceType.projectPreset
+            : base.locationSource,
+        permissionDenied: base.permissionDenied,
+        serviceDisabled: base.serviceDisabled,
+        failureReason: base.failureReason,
       );
     }
-    return _location;
+    return base;
   }
 
-  Future<Project?> _ensureCurrentProjectOrPrompt() async {
-    final existing = ref.read(currentProjectProvider).asData?.value;
+  Future<Project> _ensureActiveWatermarkProfile() async {
+    final existing = ref.read(currentProjectProvider).asData?.value ??
+        await ref.read(projectsDaoProvider).getCurrentProject();
     if (existing != null) return existing;
 
-    final shouldCreate = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('请先创建工程项目'),
-        content: const Text('拍照归档需要关联一个工程项目，是否立即新建默认工程？'),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('去新建'),
-          ),
-        ],
-      ),
-    );
-    if (shouldCreate != true || !mounted) return null;
+    final all = await ref.read(projectsDaoProvider).getAllProjects();
+    if (all.isNotEmpty) {
+      await ref.read(projectsDaoProvider).setCurrentProject(all.first.id);
+      return all.first;
+    }
 
-    await Navigator.of(context).push<bool>(
-      MaterialPageRoute<bool>(builder: (_) => const ProjectEditPage()),
-    );
-    return ref.read(projectsDaoProvider).getCurrentProject();
+    final newId = await ref.read(projectServiceProvider).createProject(
+          name: '默认工程水印',
+          setAsCurrent: true,
+        );
+    return (await ref.read(projectsDaoProvider).getProjectById(newId))!;
   }
 
   /// 防连点异步拍照流水线。
   Future<void> _onCapturePressed(List<Template> templates) async {
     if (_capturing || _importing || !_cameraManager.isReady) return;
 
-    final project = await _ensureCurrentProjectOrPrompt();
-    if (project == null || !mounted) return;
+    final project = await _ensureActiveWatermarkProfile();
+    if (!mounted) return;
 
     final template = _resolveActiveTemplate(templates);
     if (template == null) return;
 
     final uiIsLandscape =
         MediaQuery.of(context).orientation == Orientation.landscape;
-    final desiredLandscapeTurns = uiIsLandscape ? 0 : _deviceQuarterTurns;
+    final desiredDeviceTurns = uiIsLandscape ? 0 : _deviceQuarterTurns;
 
     setState(() {
       _capturing = true;
@@ -342,18 +358,32 @@ class _CameraPageState extends ConsumerState<CameraPage>
         });
       }
 
-      // 3. 执行原图落盘 -> 快照 -> 4:3 裁切与横排方向矫正离屏合成 -> 入库 -> 相册双保险
-      final autoSync = ref.read(appSettingsProvider).autoSyncToGallery;
+      final settings = ref.read(appSettingsProvider);
+      final finalLoc = (settings.useCustomCoordinates &&
+              settings.customLat != null &&
+              settings.customLng != null)
+          ? LocationResult(
+              wgs84Lat: settings.customLat,
+              wgs84Lng: settings.customLng,
+              addressText: loc.addressText,
+              locationSource: loc.locationSource == LocationSourceType.failed
+                  ? LocationSourceType.projectPreset
+                  : loc.locationSource,
+            )
+          : loc;
+
+      // 3. 执行原图落盘 -> 快照 -> 4:3 裁切与四向自动矫正离屏合成 -> 入库 -> 相册双保险
       final result = await ref.read(photoCapturePipelineProvider).processPhoto(
             sourceFilePath: captured.path,
             project: project,
             template: template,
             partName: _partController.text,
             remark: _remarkController.text,
-            location: loc,
-            syncToGallery: autoSync,
+            location: finalLoc,
+            syncToGallery: settings.autoSyncToGallery,
             targetAspectRatio: _forceFourByThree ? (4.0 / 3.0) : null,
-            desiredLandscapeQuarterTurns: desiredLandscapeTurns,
+            desiredLandscapeQuarterTurns: desiredDeviceTurns,
+            weather: settings.weatherText,
           );
 
       if (!mounted) return;
@@ -391,8 +421,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
   Future<void> _onImportFromGalleryPressed(List<Template> templates) async {
     if (_capturing || _importing) return;
 
-    final project = await _ensureCurrentProjectOrPrompt();
-    if (project == null || !mounted) return;
+    final project = await _ensureActiveWatermarkProfile();
+    if (!mounted) return;
 
     final template = _resolveActiveTemplate(templates);
     if (template == null) return;
@@ -581,8 +611,9 @@ class _CameraPageState extends ConsumerState<CameraPage>
         : (ref.watch(quickPartsByProjectProvider(currentProject.id)).asData?.value ??
             const <QuickPart>[]);
 
-    final effectiveLoc = _resolveEffectiveLocation(currentProject);
-    final previewContext = _buildPreviewContext(currentProject);
+    final settings = ref.watch(appSettingsProvider);
+    final effectiveLoc = _resolveEffectiveLocation(currentProject, settings);
+    final previewContext = _buildPreviewContext(currentProject, settings);
     final activeConfig = activeTemplate == null
         ? null
         : WatermarkTemplateConfig.fromJsonString(activeTemplate.configJson);
@@ -590,7 +621,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
     final uiIsLandscape =
         MediaQuery.of(context).orientation == Orientation.landscape;
     final viewfinderAspectRatio = uiIsLandscape ? (4.0 / 3.0) : (3.0 / 4.0);
-    // 锁屏方向开启时，若用户物理横握手机，自动旋转水印预览并切换为横屏布局
+    // 锁屏方向开启时，若用户物理横握或倒置手机，自动旋转水印预览并切换布局
     final previewWatermarkQuarterTurns =
         uiIsLandscape ? 0 : _deviceQuarterTurns;
 
@@ -599,7 +630,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
       body: SafeArea(
         child: Column(
           children: <Widget>[
-            // 顶部工程 / 定位 / 4:3 比例 / 相机控制条
+            // 顶部水印信息 / 定位 / 4:3 比例 / 相机控制条
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               child: Row(
@@ -608,13 +639,11 @@ class _CameraPageState extends ConsumerState<CameraPage>
                     child: InkWell(
                       borderRadius: BorderRadius.circular(20),
                       onTap: () {
-                        if (currentProject == null) {
-                          Navigator.of(context).push<bool>(
-                            MaterialPageRoute<bool>(
-                              builder: (_) => const ProjectEditPage(),
-                            ),
-                          );
-                        }
+                        Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const WatermarkInfoPage(),
+                          ),
+                        );
                       },
                       child: Container(
                         padding: const EdgeInsets.symmetric(
@@ -629,14 +658,14 @@ class _CameraPageState extends ConsumerState<CameraPage>
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
                             const Icon(
-                              Icons.business,
+                              Icons.edit_note,
                               color: Colors.white,
                               size: 16,
                             ),
                             const SizedBox(width: 6),
                             Expanded(
                               child: Text(
-                                currentProject?.name ?? '点击新建工程',
+                                currentProject?.name ?? '点击编辑水印',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(

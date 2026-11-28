@@ -68,6 +68,7 @@ class PhotoCapturePipeline {
     bool syncToGallery = true,
     double? targetAspectRatio,
     int desiredLandscapeQuarterTurns = 0,
+    String weather = '',
   }) async {
     final photoId = _uuid.v4();
     final shootTime = overrideShootTime ?? DateTime.now();
@@ -94,6 +95,7 @@ class PhotoCapturePipeline {
       contractorUnit: project.contractorUnit,
       supervisorUnit: project.supervisorUnit,
       manager: project.manager,
+      weather: weather.trim(),
       logoPath: project.logoPath,
     );
 

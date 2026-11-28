@@ -5,7 +5,7 @@ import '../../core/update/app_update_service.dart';
 import '../../shared/update_dialog.dart';
 import '../camera/camera_page.dart';
 import '../photo/photo_archive_page.dart';
-import '../project/project_list_page.dart';
+import '../project/watermark_info_page.dart';
 import '../settings/settings_page.dart';
 import '../template/template_list_page.dart';
 
@@ -23,7 +23,7 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   static const List<Widget> _pages = <Widget>[
     CameraPage(),
-    ProjectListPage(),
+    WatermarkInfoPage(),
     PhotoArchivePage(),
     TemplateListPage(),
     SettingsPage(),
@@ -72,9 +72,9 @@ class _HomePageState extends ConsumerState<HomePage> {
             label: '拍照',
           ),
           NavigationDestination(
-            icon: Icon(Icons.business_outlined),
-            selectedIcon: Icon(Icons.business),
-            label: '工程',
+            icon: Icon(Icons.edit_note_outlined),
+            selectedIcon: Icon(Icons.edit_note),
+            label: '水印',
           ),
           NavigationDestination(
             icon: Icon(Icons.photo_library_outlined),

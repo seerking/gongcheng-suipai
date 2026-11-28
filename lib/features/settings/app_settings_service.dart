@@ -12,13 +12,17 @@ import '../../core/database/app_database.dart';
 import '../../core/location/geocoding_service.dart';
 import '../../core/storage/app_storage_service.dart';
 
-/// 应用持久化的系统设置模型。
+/// 应用持久化的系统设置与当前水印扩展字段（天气、自定义经纬度）。
 class AppSettingsModel {
   const AppSettingsModel({
     this.geocodingProvider = GeocodingProviderType.amap,
     this.geocodingApiKey = '',
     this.autoSyncToGallery = true,
     this.exportNamingPattern = '{date}_{project}_{part}_{seq}',
+    this.weatherText = '',
+    this.useCustomCoordinates = false,
+    this.customLat,
+    this.customLng,
   });
 
   factory AppSettingsModel.fromJson(Map<String, dynamic> json) {
@@ -32,6 +36,10 @@ class AppSettingsModel {
       autoSyncToGallery: json['autoSyncToGallery'] as bool? ?? true,
       exportNamingPattern: json['exportNamingPattern'] as String? ??
           '{date}_{project}_{part}_{seq}',
+      weatherText: json['weatherText'] as String? ?? '',
+      useCustomCoordinates: json['useCustomCoordinates'] as bool? ?? false,
+      customLat: (json['customLat'] as num?)?.toDouble(),
+      customLng: (json['customLng'] as num?)?.toDouble(),
     );
   }
 
@@ -39,18 +47,31 @@ class AppSettingsModel {
   final String geocodingApiKey;
   final bool autoSyncToGallery;
   final String exportNamingPattern;
+  final String weatherText;
+  final bool useCustomCoordinates;
+  final double? customLat;
+  final double? customLng;
 
   AppSettingsModel copyWith({
     GeocodingProviderType? geocodingProvider,
     String? geocodingApiKey,
     bool? autoSyncToGallery,
     String? exportNamingPattern,
+    String? weatherText,
+    bool? useCustomCoordinates,
+    double? customLat,
+    double? customLng,
+    bool clearCustomCoords = false,
   }) {
     return AppSettingsModel(
       geocodingProvider: geocodingProvider ?? this.geocodingProvider,
       geocodingApiKey: geocodingApiKey ?? this.geocodingApiKey,
       autoSyncToGallery: autoSyncToGallery ?? this.autoSyncToGallery,
       exportNamingPattern: exportNamingPattern ?? this.exportNamingPattern,
+      weatherText: weatherText ?? this.weatherText,
+      useCustomCoordinates: useCustomCoordinates ?? this.useCustomCoordinates,
+      customLat: clearCustomCoords ? null : (customLat ?? this.customLat),
+      customLng: clearCustomCoords ? null : (customLng ?? this.customLng),
     );
   }
 
@@ -59,6 +80,10 @@ class AppSettingsModel {
         'geocodingApiKey': geocodingApiKey,
         'autoSyncToGallery': autoSyncToGallery,
         'exportNamingPattern': exportNamingPattern,
+        'weatherText': weatherText,
+        'useCustomCoordinates': useCustomCoordinates,
+        'customLat': customLat,
+        'customLng': customLng,
       };
 }
 

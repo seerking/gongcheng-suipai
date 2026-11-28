@@ -56,9 +56,11 @@ class MainActivity : FlutterActivity() {
                 ) {
                     override fun onOrientationChanged(orientation: Int) {
                         if (orientation == ORIENTATION_UNKNOWN) return
-                        // 带滞回区间避免 45° 附近抖动：0=竖屏，1=左横屏(逆时针90°)，3=右横屏(顺时针90°)
+                        // 带滞回区间避免 45° 附近抖动：
+                        // 0=竖屏正向，3=右横屏(顶部朝右，预览逆时针90°)，2=倒置180°，1=左横屏(顶部朝左，预览顺时针90°)
                         val nextTurns = when {
                             orientation in 60..120 -> 3
+                            orientation in 150..210 -> 2
                             orientation in 240..300 -> 1
                             orientation >= 330 || orientation <= 30 -> 0
                             else -> lastQuarterTurns
