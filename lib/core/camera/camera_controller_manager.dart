@@ -1,2 +1,191 @@
-/// CameraX 相机控制器封装与前后台生命周期重连管理（阶段 4 实现）。
-abstract class CameraControllerManager {}
+import 'dart:ui';
+
+import 'package:camera/camera.dart';
+
+/// CameraX 相机控制器封装：统一管理初始化、前后摄切换、闪光灯、触摸对焦、双指变焦与前后台安全重建。
+class CameraControllerManager {
+  CameraController? _controller;
+  List<CameraDescription> _cameras = const <CameraDescription>[];
+  int _selectedCameraIndex = 0;
+
+  FlashMode _flashMode = FlashMode.auto;
+  double _minZoom = 1.0;
+  double _maxZoom = 1.0;
+  double _currentZoom = 1.0;
+  bool _isInitializing = false;
+  bool _isDisposed = false;
+
+  CameraController? get controller => _controller;
+  List<CameraDescription> get cameras => _cameras;
+  FlashMode get flashMode => _flashMode;
+  double get minZoom => _minZoom;
+  double get maxZoom => _maxZoom;
+  double get currentZoom => _currentZoom;
+  bool get isReady =>
+      _controller != null && (_controller?.value.isInitialized ?? false);
+
+  /// 初始化相机（默认优先后置主摄）。
+  Future<void> initialize({
+    CameraLensDirection preferredDirection = CameraLensDirection.back,
+  }) async {
+    if (_isInitializing || _isDisposed) return;
+    _isInitializing = true;
+    try {
+      if (_cameras.isEmpty) {
+        _cameras = await availableCameras();
+      }
+      if (_cameras.isEmpty) {
+        throw CameraException('NO_CAMERA', '当前设备未检测到可用摄像头');
+      }
+
+      final preferredIndex = _cameras.indexWhere(
+        (c) => c.lensDirection == preferredDirection,
+      );
+      if (preferredIndex >= 0 && _controller == null) {
+        _selectedCameraIndex = preferredIndex;
+      }
+
+      await _createAndInitController(_cameras[_selectedCameraIndex]);
+    } finally {
+      _isInitializing = false;
+    }
+  }
+
+  /// 切换前后摄像头。
+  Future<void> switchCamera() async {
+    if (_cameras.length < 2 || _isInitializing || _isDisposed) return;
+    _selectedCameraIndex = (_selectedCameraIndex + 1) % _cameras.length;
+    _isInitializing = true;
+    try {
+      await _createAndInitController(_cameras[_selectedCameraIndex]);
+    } finally {
+      _isInitializing = false;
+    }
+  }
+
+  /// 循环切换闪光灯模式（自动 -> 开启 -> 关闭）。
+  Future<FlashMode> cycleFlashMode() async {
+    final next = switch (_flashMode) {
+      FlashMode.auto => FlashMode.always,
+      FlashMode.always => FlashMode.off,
+      _ => FlashMode.auto,
+    };
+    _flashMode = next;
+    final ctrl = _controller;
+    if (ctrl != null && ctrl.value.isInitialized) {
+      try {
+        await ctrl.setFlashMode(next);
+      } catch (_) {
+        // 前置摄像头或无闪光灯设备忽略
+      }
+    }
+    return _flashMode;
+  }
+
+  /// 触摸对焦与测光（入参为归一化 `[0.0, 1.0]` 屏幕坐标）。
+  Future<void> setFocusAndExposurePoint(Offset normalizedPoint) async {
+    final ctrl = _controller;
+    if (ctrl == null || !ctrl.value.isInitialized) return;
+    final clamped = Offset(
+      normalizedPoint.dx.clamp(0.0, 1.0),
+      normalizedPoint.dy.clamp(0.0, 1.0),
+    );
+    try {
+      await ctrl.setFocusPoint(clamped);
+      await ctrl.setExposurePoint(clamped);
+    } catch (_) {
+      // 部分设备不支持手动测光点，安全忽略
+    }
+  }
+
+  /// 双指变焦。
+  Future<double> setZoomLevel(double targetZoom) async {
+    final ctrl = _controller;
+    if (ctrl == null || !ctrl.value.isInitialized) return _currentZoom;
+    final clamped = targetZoom.clamp(_minZoom, _maxZoom);
+    try {
+      await ctrl.setZoomLevel(clamped);
+      _currentZoom = clamped;
+    } catch (_) {
+      // 忽略超出硬件范围的变焦请求
+    }
+    return _currentZoom;
+  }
+
+  /// 执行高清拍照并返回临时照片文件。
+  Future<XFile> takePicture() async {
+    final ctrl = _controller;
+    if (ctrl == null || !ctrl.value.isInitialized) {
+      throw CameraException('NOT_READY', '相机尚未就绪');
+    }
+    return ctrl.takePicture();
+  }
+
+  /// 应用退到后台时安全释放相机，杜绝返回前台黑屏。
+  Future<void> releaseForBackground() async {
+    final prev = _controller;
+    _controller = null;
+    if (prev != null) {
+      await prev.dispose();
+    }
+  }
+
+  /// 应用回到前台时安全重建相机。
+  Future<void> resumeFromBackground() async {
+    if (_isDisposed) return;
+    if (_cameras.isEmpty) {
+      await initialize();
+      return;
+    }
+    if (_controller == null || !_controller!.value.isInitialized) {
+      _isInitializing = true;
+      try {
+        await _createAndInitController(_cameras[_selectedCameraIndex]);
+      } finally {
+        _isInitializing = false;
+      }
+    }
+  }
+
+  Future<void> _createAndInitController(CameraDescription camera) async {
+    final old = _controller;
+    _controller = null;
+    if (old != null) {
+      await old.dispose();
+    }
+
+    final next = CameraController(
+      camera,
+      ResolutionPreset.veryHigh,
+      enableAudio: false,
+      imageFormatGroup: ImageFormatGroup.jpeg,
+    );
+
+    await next.initialize();
+    if (_isDisposed) {
+      await next.dispose();
+      return;
+    }
+
+    try {
+      _minZoom = await next.getMinZoomLevel();
+      _maxZoom = await next.getMaxZoomLevel();
+      _currentZoom = _minZoom;
+    } catch (_) {
+      _minZoom = 1.0;
+      _maxZoom = 1.0;
+      _currentZoom = 1.0;
+    }
+
+    try {
+      await next.setFlashMode(_flashMode);
+    } catch (_) {}
+
+    _controller = next;
+  }
+
+  Future<void> dispose() async {
+    _isDisposed = true;
+    await releaseForBackground();
+  }
+}
