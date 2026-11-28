@@ -58,14 +58,37 @@ jobs:
       - name: Build arm64-v8a Release APK
         run: flutter build apk --release --target-platform android-arm64
 
-      - name: Prepare APK artifact
+      - name: Prepare APK artifact and latest.json manifest
+        env:
+          SITE_BASE_URL: ${{ secrets.DEPLOY_PUBLIC_BASE_URL || 'https://seerking.com/downloads/gongcheng-suipai' }}
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
           if [[ "$TAG_NAME" != v* ]]; then
             TAG_NAME="v$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)"
           fi
+          VERSION_NAME="${TAG_NAME#v}"
           APK_NAME="gongcheng-suipai-${TAG_NAME}-arm64.apk"
           cp build/app/outputs/flutter-apk/app-release.apk "${APK_NAME}"
+          APK_SIZE=$(stat -c%s "${APK_NAME}")
+          UPDATED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          COMMIT_MSG=$(git log -1 --pretty=%B | tr '\r' ' ')
+          BASE_URL="${SITE_BASE_URL%/}"
+
+          python3 - <<PY
+          import json
+          manifest = {
+              "version": "${VERSION_NAME}",
+              "tagName": "${TAG_NAME}",
+              "apkUrl": f"${BASE_URL}/${APK_NAME}",
+              "apkFileName": "${APK_NAME}",
+              "sizeBytes": int("${APK_SIZE}"),
+              "releaseNotes": """${COMMIT_MSG}""".strip() or "包含功能优化与稳定性改进。",
+              "updatedAt": "${UPDATED_AT}",
+          }
+          with open("latest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          PY
+
           echo "TAG_NAME=${TAG_NAME}" >> "$GITHUB_ENV"
           echo "APK_NAME=${APK_NAME}" >> "$GITHUB_ENV"
 
@@ -74,9 +97,46 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
-            gh release upload "${TAG_NAME}" "${APK_NAME}" --clobber
+            gh release upload "${TAG_NAME}" "${APK_NAME}" latest.json --clobber
           else
-            gh release create "${TAG_NAME}" "${APK_NAME}" \
+            gh release create "${TAG_NAME}" "${APK_NAME}" latest.json \
               --title "工程随拍 ${TAG_NAME}" \
               --generate-notes
           fi
+
+      - name: Deploy APK and latest.json to seerking.com via SCP
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_TARGET_DIR: ${{ secrets.DEPLOY_TARGET_DIR }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ] || [ -z "$DEPLOY_TARGET_DIR" ]; then
+            echo "SCP deploy secrets not configured yet; skipping server upload."
+            exit 0
+          fi
+
+          PORT="${DEPLOY_PORT:-22}"
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf "%s\n" "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+          SSH_OPTS="-i ~/.ssh/deploy_key -p ${PORT} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          SCP_OPTS="-i ~/.ssh/deploy_key -P ${PORT} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+
+          ssh ${SSH_OPTS} "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p '${DEPLOY_TARGET_DIR}'"
+          scp ${SCP_OPTS} "${APK_NAME}" "${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_TARGET_DIR}/${APK_NAME}.tmp"
+          scp ${SCP_OPTS} "latest.json" "${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_TARGET_DIR}/latest.json.tmp"
+
+          ssh ${SSH_OPTS} "${DEPLOY_USER}@${DEPLOY_HOST}" "
+            set -e
+            cd '${DEPLOY_TARGET_DIR}'
+            mv -f '${APK_NAME}.tmp' '${APK_NAME}'
+            mv -f 'latest.json.tmp' 'latest.json'
+            ln -sfn '${APK_NAME}' 'latest.apk'
+            ls -1t gongcheng-suipai-v*-arm64.apk | tail -n +4 | xargs -r rm -f
+          "
+          rm -f ~/.ssh/deploy_key
+          echo "Successfully deployed ${APK_NAME} and latest.json to ${DEPLOY_HOST}:${DEPLOY_TARGET_DIR}"

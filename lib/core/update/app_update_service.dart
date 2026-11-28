@@ -45,11 +45,14 @@ class AppUpdateCheckResult {
 }
 
 /// 应用内推送升级服务：
-/// - 启动静默检查 / 设置页手动检查 GitHub Releases 最新版。
+/// - 优先直连自有站点 `https://seerking.com/downloads/gongcheng-suipai/latest.json`（国内高速免翻墙）。
+/// - 自有站点暂不可达时自动回退 GitHub Releases API。
 /// - Android 优先使用原生 `HttpURLConnection` 下载（自动兼容系统代理/VPN 与 302 重定向），并提供「浏览器下载」兜底。
 /// - 支持检测未知来源安装权限并通过 FileProvider 拉起系统安装器覆盖升级。
 class AppUpdateService {
   AppUpdateService({
+    this.primaryManifestUrl =
+        'https://seerking.com/downloads/gongcheng-suipai/latest.json',
     this.repoOwner = 'seerking',
     this.repoName = 'gongcheng-suipai',
     http.Client? httpClient,
@@ -58,6 +61,7 @@ class AppUpdateService {
   static const MethodChannel _updaterChannel =
       MethodChannel('com.seerking.gongcheng_suipai/app_updater');
 
+  final String primaryManifestUrl;
   final String repoOwner;
   final String repoName;
   final http.Client _httpClient;
@@ -75,11 +79,23 @@ class AppUpdateService {
     }
   }
 
-  /// 检查 GitHub Releases 是否有更新版本。
+  /// 检查更新：优先请求自有站点 `latest.json`，失败或未部署时自动回退 GitHub Releases。
   Future<AppUpdateCheckResult> checkForUpdate({
     Duration timeout = const Duration(seconds: 8),
   }) async {
     final currentVersion = await getCurrentVersion();
+
+    // 1. 优先检查 seerking.com 自有服务器清单（国内高速直连）
+    final primaryRelease = await _fetchFromPrimaryManifest(timeout: timeout);
+    if (primaryRelease != null) {
+      return AppUpdateCheckResult(
+        currentVersion: currentVersion,
+        hasUpdate: isNewerVersion(primaryRelease.versionName, currentVersion),
+        release: primaryRelease,
+      );
+    }
+
+    // 2. 自动回退 GitHub Releases API
     try {
       final response = await _httpClient.get(
         _latestReleaseApiUri,
@@ -165,6 +181,63 @@ class AppUpdateService {
         errorMessage: '当前无法连接更新服务器（离线模式下不影响正常使用）',
       );
     }
+  }
+
+  Future<AppReleaseInfo?> _fetchFromPrimaryManifest({
+    required Duration timeout,
+  }) async {
+    final trimmedUrl = primaryManifestUrl.trim();
+    if (trimmedUrl.isEmpty) return null;
+    try {
+      final baseUri = Uri.parse(trimmedUrl);
+      final uri = baseUri.replace(
+        queryParameters: <String, String>{
+          ...baseUri.queryParameters,
+          't': DateTime.now().millisecondsSinceEpoch.toString(),
+        },
+      );
+      final response = await _httpClient.get(
+        uri,
+        headers: const <String, String>{
+          'Cache-Control': 'no-cache',
+          'User-Agent': 'gongcheng-suipai-app',
+        },
+      ).timeout(timeout);
+      if (response.statusCode != 200) return null;
+      return parseManifestJson(response.body);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 解析自有服务器 `latest.json` 清单。
+  static AppReleaseInfo? parseManifestJson(String rawJson) {
+    final decoded = jsonDecode(rawJson);
+    if (decoded is! Map) return null;
+    final data = Map<String, dynamic>.from(decoded);
+
+    final rawVersion =
+        (data['version'] as String? ?? data['tagName'] as String? ?? '').trim();
+    final versionName = normalizeVersion(rawVersion);
+    final apkUrl = (data['apkUrl'] as String? ?? '').trim();
+    if (versionName.isEmpty || apkUrl.isEmpty) return null;
+
+    final tagName = (data['tagName'] as String? ?? 'v$versionName').trim();
+    final apkFileName = (data['apkFileName'] as String? ??
+            'gongcheng-suipai-$tagName-arm64.apk')
+        .trim();
+    final sizeBytes = (data['sizeBytes'] as num?)?.toInt() ?? 0;
+    final releaseNotes = (data['releaseNotes'] as String? ?? '').trim();
+
+    return AppReleaseInfo(
+      versionName: versionName,
+      tagName: tagName,
+      releaseNotes: releaseNotes.isEmpty ? '包含功能优化与稳定性改进。' : releaseNotes,
+      apkDownloadUrl: apkUrl,
+      apkFileName: apkFileName,
+      apkSizeBytes: sizeBytes,
+      htmlUrl: 'https://seerking.com/downloads.html',
+    );
   }
 
   /// 下载 APK：Android 走原生 HttpURLConnection（兼容系统代理与重定向），非 Android 走 Dart HTTP。

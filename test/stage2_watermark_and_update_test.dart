@@ -157,5 +157,24 @@ void main() {
       expect(AppUpdateService.isNewerVersion('v1.0.1', '1.0.1'), isFalse);
       expect(AppUpdateService.isNewerVersion('v0.9.9', '1.0.0'), isFalse);
     });
+
+    test('parseManifestJson parses seerking.com latest.json accurately', () {
+      const raw = '''
+      {
+        "version": "1.0.8",
+        "tagName": "v1.0.8",
+        "apkUrl": "https://seerking.com/downloads/gongcheng-suipai/gongcheng-suipai-v1.0.8-arm64.apk",
+        "apkFileName": "gongcheng-suipai-v1.0.8-arm64.apk",
+        "sizeBytes": 23038379,
+        "releaseNotes": "国内服务器高速直连升级"
+      }
+      ''';
+      final info = AppUpdateService.parseManifestJson(raw);
+      expect(info, isNotNull);
+      expect(info!.versionName, '1.0.8');
+      expect(info.tagName, 'v1.0.8');
+      expect(info.apkSizeBytes, 23038379);
+      expect(info.apkDownloadUrl, contains('seerking.com'));
+    });
   });
 }
