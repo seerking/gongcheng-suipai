@@ -66,6 +66,8 @@ class PhotoCapturePipeline {
     bool isImported = false,
     DateTime? overrideShootTime,
     bool syncToGallery = true,
+    double? targetAspectRatio,
+    int desiredLandscapeQuarterTurns = 0,
   }) async {
     final photoId = _uuid.v4();
     final shootTime = overrideShootTime ?? DateTime.now();
@@ -103,6 +105,8 @@ class PhotoCapturePipeline {
       outputImagePath: watermarkedPath,
       config: templateConfig,
       renderContext: renderContext,
+      targetAspectRatio: targetAspectRatio,
+      desiredLandscapeQuarterTurns: desiredLandscapeQuarterTurns,
     );
 
     final orientation =

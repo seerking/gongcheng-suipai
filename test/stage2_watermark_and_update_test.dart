@@ -106,6 +106,46 @@ void main() {
       expect(ExifHelper.quarterTurnsForOrientation(3), 2);
       expect(ExifHelper.quarterTurnsForOrientation(8), 3);
     });
+
+    test('WatermarkComposer crops to 4:3 and rotates portrait to landscape when desiredLandscapeQuarterTurns is set',
+        () async {
+      final tempDir = await Directory.systemTemp.createTemp('wm_43_rot_test_');
+      try {
+        const composer = WatermarkComposer();
+        final config = WatermarkTemplateConfig.fromJsonString(
+          PresetTemplates.all.first.configJson,
+        );
+        final ctx = WatermarkRenderContext(
+          projectName: '4比3横拍自动旋转测试工程',
+          partName: '主体结构',
+          remark: '',
+          shootTime: DateTime(2026, 11, 28, 12, 0, 0),
+          address: '测试现场',
+        );
+
+        // 模拟竖屏 9:16 原图（900×1600），横握手机（turns=1）且开启 4:3
+        final srcBytes = await composer.generateTestPhotoBytes(
+          width: 900,
+          height: 1600,
+        );
+        final outPath = p.join(tempDir.path, 'out_43_land.jpg');
+        final res = await composer.composeFromBytes(
+          sourceBytes: srcBytes,
+          outputImagePath: outPath,
+          config: config,
+          renderContext: ctx,
+          targetAspectRatio: 4.0 / 3.0,
+          desiredLandscapeQuarterTurns: 1,
+        );
+
+        expect(res.width, greaterThan(res.height));
+        expect(res.width / res.height, closeTo(4.0 / 3.0, 0.02));
+      } finally {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
   });
 
   group('AppUpdateService Version Comparison Tests', () {

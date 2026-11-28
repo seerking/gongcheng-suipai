@@ -40,12 +40,17 @@ class WatermarkComposer {
   final WatermarkCanvasDrawer drawer;
 
   /// 读取原图文件、离屏合成水印并输出成品图（Android 上通过原生 Bitmap 高速输出 JPEG）。
+  ///
+  /// - [targetAspectRatio]：可选目标长宽比（按长边/短边表示，如 `4 / 3` 表示竖图 3:4、横图 4:3 居中裁切）。
+  /// - [desiredLandscapeQuarterTurns]：当用户横握手机（1=左横，3=右横）而原图仍为竖图时，自动旋转为正向横图。
   Future<WatermarkComposeResult> composeFromFile({
     required String sourceImagePath,
     required String outputImagePath,
     required WatermarkTemplateConfig config,
     required WatermarkRenderContext renderContext,
     int jpegQuality = 92,
+    double? targetAspectRatio,
+    int desiredLandscapeQuarterTurns = 0,
   }) async {
     final sourceFile = File(sourceImagePath);
     if (!await sourceFile.exists()) {
@@ -58,6 +63,8 @@ class WatermarkComposer {
       config: config,
       renderContext: renderContext,
       jpegQuality: jpegQuality,
+      targetAspectRatio: targetAspectRatio,
+      desiredLandscapeQuarterTurns: desiredLandscapeQuarterTurns,
     );
   }
 
@@ -68,6 +75,8 @@ class WatermarkComposer {
     required WatermarkTemplateConfig config,
     required WatermarkRenderContext renderContext,
     int jpegQuality = 92,
+    double? targetAspectRatio,
+    int desiredLandscapeQuarterTurns = 0,
   }) async {
     final stopwatch = Stopwatch()..start();
 
@@ -124,18 +133,60 @@ class WatermarkComposer {
         }
       }
 
-      // 3. 使用 PictureRecorder + Canvas 绘制原图与同一份 WatermarkCanvasDrawer。
-      final width = srcImage.width;
-      final height = srcImage.height;
+      // 3. 若用户横握手机（锁屏方向开启）且原图仍为竖图，则先自动旋转为正向横图（避免重复旋转）。
+      final srcW = srcImage.width.toDouble();
+      final srcH = srcImage.height.toDouble();
+      final applyTurns = (desiredLandscapeQuarterTurns == 1 ||
+                  desiredLandscapeQuarterTurns == 3) &&
+              srcW < srcH
+          ? desiredLandscapeQuarterTurns
+          : 0;
+
+      final rotatedW = applyTurns == 0 ? srcW : srcH;
+      final rotatedH = applyTurns == 0 ? srcH : srcW;
+
+      // 4. 若指定目标比例（如 4:3），按居中无变形裁切计算输出画布尺寸。
+      double outW = rotatedW;
+      double outH = rotatedH;
+      if (targetAspectRatio != null && targetAspectRatio > 0) {
+        final normalizedRatio = rotatedW >= rotatedH
+            ? targetAspectRatio
+            : (1.0 / targetAspectRatio);
+        final currentRatio = rotatedW / rotatedH;
+        if ((currentRatio - normalizedRatio).abs() > 0.01) {
+          if (currentRatio > normalizedRatio) {
+            outW = rotatedH * normalizedRatio;
+            outH = rotatedH;
+          } else {
+            outW = rotatedW;
+            outH = rotatedW / normalizedRatio;
+          }
+        }
+      }
+
+      final width = outW.round().clamp(1, maxLongSidePx);
+      final height = outH.round().clamp(1, maxLongSidePx);
       final canvasSize = ui.Size(width.toDouble(), height.toDouble());
 
+      // 5. 使用 PictureRecorder + Canvas 绘制原图（含方向与 4:3 裁切）及同一份 WatermarkCanvasDrawer。
       final recorder = ui.PictureRecorder();
       final canvas = ui.Canvas(
         recorder,
         ui.Rect.fromLTWH(0, 0, canvasSize.width, canvasSize.height),
       );
 
-      canvas.drawImage(srcImage, ui.Offset.zero, ui.Paint());
+      canvas.save();
+      canvas.translate(canvasSize.width / 2.0, canvasSize.height / 2.0);
+      if (applyTurns != 0) {
+        canvas.rotate(applyTurns * math.pi / 2.0);
+      }
+      canvas.drawImage(
+        srcImage,
+        ui.Offset(-srcW / 2.0, -srcH / 2.0),
+        ui.Paint()..filterQuality = ui.FilterQuality.high,
+      );
+      canvas.restore();
+
       drawer.draw(
         canvas: canvas,
         canvasSize: canvasSize,

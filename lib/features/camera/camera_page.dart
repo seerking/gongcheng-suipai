@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:camera/camera.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -20,8 +21,9 @@ final _allTemplatesStreamProvider = StreamProvider<List<Template>>((ref) {
   return ref.watch(templatesDaoProvider).watchAllTemplates();
 });
 
-/// 工程随拍高清相机主页（阶段 4 核心实现）：
-/// - 集成 CameraX，支持横竖屏自适应、前后摄切换、闪光灯、触摸对焦、双指变焦与前后台生命周期安全重建。
+/// 工程随拍高清相机主页：
+/// - 集成 CameraX，支持 4:3 / 原比例切换、横握自动旋转水印（锁屏方向开启时亦生效）、
+///   前后摄切换、闪光灯、触摸对焦、双指变焦与前后台生命周期安全重建。
 /// - 实时叠加 `WatermarkPreviewWidget`（与离屏合成器共用 `WatermarkCanvasDrawer`）。
 /// - 悬浮「施工部位 / 备注快捷条」集成项目高频 `QuickParts` 一键点选。
 /// - 快门防连点异步锁 + 相册多选补打水印（自动读取 EXIF 时间与经纬度）。
@@ -34,6 +36,9 @@ class CameraPage extends ConsumerStatefulWidget {
 
 class _CameraPageState extends ConsumerState<CameraPage>
     with WidgetsBindingObserver {
+  static const EventChannel _orientationChannel =
+      EventChannel('com.seerking.gongcheng_suipai/device_orientation');
+
   final CameraControllerManager _cameraManager = CameraControllerManager();
   final ImagePicker _imagePicker = ImagePicker();
   final TextEditingController _partController = TextEditingController();
@@ -44,6 +49,13 @@ class _CameraPageState extends ConsumerState<CameraPage>
   bool _capturing = false;
   bool _importing = false;
   bool _quickBarExpanded = false;
+
+  /// 默认开启 4:3 工程照片比例（竖拍 3:4 / 横拍 4:3），可一键切换原比例。
+  bool _forceFourByThree = true;
+
+  /// Android 重力传感器物理方向（0=竖屏，1=左横屏，3=右横屏），锁屏方向开启时也能自动旋转水印。
+  int _deviceQuarterTurns = 0;
+  StreamSubscription<dynamic>? _orientationSub;
 
   Timer? _clockTimer;
   DateTime _now = DateTime.now();
@@ -68,6 +80,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
     WidgetsBinding.instance.addObserver(this);
     _initCamera();
     _startClock();
+    _listenDeviceOrientation();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _refreshLocation(requestPermission: true);
     });
@@ -76,12 +89,29 @@ class _CameraPageState extends ConsumerState<CameraPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _orientationSub?.cancel();
     _clockTimer?.cancel();
     _focusRingTimer?.cancel();
     _partController.dispose();
     _remarkController.dispose();
     _cameraManager.dispose();
     super.dispose();
+  }
+
+  void _listenDeviceOrientation() {
+    if (!Platform.isAndroid) return;
+    _orientationSub = _orientationChannel.receiveBroadcastStream().listen(
+      (event) {
+        if (!mounted || event is! num) return;
+        final turns = event.toInt();
+        if (turns != _deviceQuarterTurns) {
+          setState(() {
+            _deviceQuarterTurns = turns;
+          });
+        }
+      },
+      onError: (_) {},
+    );
   }
 
   @override
@@ -93,6 +123,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
       });
     } else if (state == AppLifecycleState.resumed) {
       _resumeCameraSafely();
+      _refreshLocation(requestPermission: false);
     }
   }
 
@@ -145,7 +176,10 @@ class _CameraPageState extends ConsumerState<CameraPage>
     }
   }
 
-  Future<void> _refreshLocation({bool requestPermission = false}) async {
+  Future<void> _refreshLocation({
+    bool requestPermission = false,
+    bool showFeedbackOnFailure = false,
+  }) async {
     if (_locating) return;
     setState(() {
       _locating = true;
@@ -160,6 +194,37 @@ class _CameraPageState extends ConsumerState<CameraPage>
       _location = res;
       _locating = false;
     });
+
+    if (showFeedbackOnFailure &&
+        res.locationSource != LocationSourceType.liveGps &&
+        res.locationSource != LocationSourceType.cachedGps) {
+      final locSvc = ref.read(locationServiceProvider);
+      if (res.serviceDisabled) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res.failureReason ?? '手机未开启系统定位（GPS）开关'),
+            action: SnackBarAction(
+              label: '去开启',
+              onPressed: locSvc.openLocationSettings,
+            ),
+          ),
+        );
+      } else if (res.permissionDenied) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res.failureReason ?? '未授予定位权限'),
+            action: SnackBarAction(
+              label: '去授权',
+              onPressed: locSvc.openAppSettings,
+            ),
+          ),
+        );
+      } else if (res.failureReason != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${res.failureReason}，已按降级规则处理')),
+        );
+      }
+    }
   }
 
   Template? _resolveActiveTemplate(List<Template> templates) {
@@ -205,6 +270,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
         addressText: preset,
         locationSource: LocationSourceType.projectPreset,
         permissionDenied: _location.permissionDenied,
+        serviceDisabled: _location.serviceDisabled,
+        failureReason: _location.failureReason,
       );
     }
     return _location;
@@ -249,6 +316,10 @@ class _CameraPageState extends ConsumerState<CameraPage>
     final template = _resolveActiveTemplate(templates);
     if (template == null) return;
 
+    final uiIsLandscape =
+        MediaQuery.of(context).orientation == Orientation.landscape;
+    final desiredLandscapeTurns = uiIsLandscape ? 0 : _deviceQuarterTurns;
+
     setState(() {
       _capturing = true;
     });
@@ -271,7 +342,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
         });
       }
 
-      // 3. 执行原图落盘 -> 快照 -> 离屏合成 -> 入库 -> 相册双保险
+      // 3. 执行原图落盘 -> 快照 -> 4:3 裁切与横排方向矫正离屏合成 -> 入库 -> 相册双保险
       final autoSync = ref.read(appSettingsProvider).autoSyncToGallery;
       final result = await ref.read(photoCapturePipelineProvider).processPhoto(
             sourceFilePath: captured.path,
@@ -281,6 +352,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
             remark: _remarkController.text,
             location: loc,
             syncToGallery: autoSync,
+            targetAspectRatio: _forceFourByThree ? (4.0 / 3.0) : null,
+            desiredLandscapeQuarterTurns: desiredLandscapeTurns,
           );
 
       if (!mounted) return;
@@ -514,14 +587,21 @@ class _CameraPageState extends ConsumerState<CameraPage>
         ? null
         : WatermarkTemplateConfig.fromJsonString(activeTemplate.configJson);
 
+    final uiIsLandscape =
+        MediaQuery.of(context).orientation == Orientation.landscape;
+    final viewfinderAspectRatio = uiIsLandscape ? (4.0 / 3.0) : (3.0 / 4.0);
+    // 锁屏方向开启时，若用户物理横握手机，自动旋转水印预览并切换为横屏布局
+    final previewWatermarkQuarterTurns =
+        uiIsLandscape ? 0 : _deviceQuarterTurns;
+
     return Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(
         child: Column(
           children: <Widget>[
-            // 顶部工程 / 定位 / 相机控制条
+            // 顶部工程 / 定位 / 4:3 比例 / 相机控制条
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               child: Row(
                 children: <Widget>[
                   Expanded(
@@ -573,7 +653,10 @@ class _CameraPageState extends ConsumerState<CameraPage>
                   const SizedBox(width: 6),
                   InkWell(
                     borderRadius: BorderRadius.circular(20),
-                    onTap: () => _refreshLocation(requestPermission: true),
+                    onTap: () => _refreshLocation(
+                      requestPermission: true,
+                      showFeedbackOnFailure: true,
+                    ),
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 8,
@@ -611,11 +694,43 @@ class _CameraPageState extends ConsumerState<CameraPage>
                       ),
                     ),
                   ),
+                  const SizedBox(width: 6),
+                  // 4:3 / 原比例切换按钮
+                  InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () {
+                      setState(() {
+                        _forceFourByThree = !_forceFourByThree;
+                      });
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _forceFourByThree
+                            ? Colors.amber.withValues(alpha: 0.28)
+                            : Colors.white12,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        _forceFourByThree ? '4:3' : '原比例',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     tooltip: '闪光灯',
                     icon: Icon(
                       _flashIcon(_cameraManager.flashMode),
                       color: Colors.white,
+                      size: 21,
                     ),
                     onPressed: () async {
                       await _cameraManager.cycleFlashMode();
@@ -623,10 +738,12 @@ class _CameraPageState extends ConsumerState<CameraPage>
                     },
                   ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     tooltip: '切换前后摄像头',
                     icon: const Icon(
                       Icons.cameraswitch_outlined,
                       color: Colors.white,
+                      size: 21,
                     ),
                     onPressed: () async {
                       await _cameraManager.switchCamera();
@@ -637,142 +754,37 @@ class _CameraPageState extends ConsumerState<CameraPage>
               ),
             ),
 
-            // 中央相机预览 + 实时 CustomPaint 水印层 + 悬浮快捷条
+            // 中央相机取景框（默认锁定 4:3，且水印随横握方向自动旋转切换横屏布局）
             Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  return Stack(
-                    fit: StackFit.expand,
-                    children: <Widget>[
-                      if (_cameraInitializing)
-                        const Center(
-                          child: CircularProgressIndicator(color: Colors.white),
-                        )
-                      else if (_cameraError != null)
-                        Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                const Icon(
-                                  Icons.no_photography_outlined,
-                                  color: Colors.white70,
-                                  size: 48,
-                                ),
-                                const SizedBox(height: 12),
-                                Text(
-                                  _cameraError!,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(color: Colors.white70),
-                                ),
-                                const SizedBox(height: 16),
-                                Wrap(
-                                  spacing: 12,
-                                  children: <Widget>[
-                                    FilledButton(
-                                      onPressed: _initCamera,
-                                      child: const Text('重试打开相机'),
-                                    ),
-                                    OutlinedButton(
-                                      onPressed: () => ref
-                                          .read(locationServiceProvider)
-                                          .openAppSettings(),
-                                      child: const Text('前往系统设置'),
-                                    ),
-                                  ],
-                                ),
-                              ],
+              child: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  Center(
+                    child: _forceFourByThree
+                        ? AspectRatio(
+                            aspectRatio: viewfinderAspectRatio,
+                            child: _buildCameraViewfinder(
+                              activeConfig: activeConfig,
+                              previewContext: previewContext,
+                              watermarkQuarterTurns:
+                                  previewWatermarkQuarterTurns,
                             ),
+                          )
+                        : _buildCameraViewfinder(
+                            activeConfig: activeConfig,
+                            previewContext: previewContext,
+                            watermarkQuarterTurns: previewWatermarkQuarterTurns,
                           ),
-                        )
-                      else if (_cameraManager.controller != null)
-                        // 红线 3：仅使用 onTapDown + onScaleStart/Update，严禁同时注册 onPanUpdate
-                        GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTapDown: (d) => _onPreviewTapDown(d, constraints),
-                          onScaleStart: (_) {
-                            _baseZoomOnScaleStart = _cameraManager.currentZoom;
-                          },
-                          onScaleUpdate: (details) async {
-                            if (details.pointerCount >= 2 &&
-                                details.scale != 1.0) {
-                              await _cameraManager.setZoomLevel(
-                                _baseZoomOnScaleStart * details.scale,
-                              );
-                              if (mounted) setState(() {});
-                            }
-                          },
-                          child: ClipRect(
-                            child: Center(
-                              child: CameraPreview(_cameraManager.controller!),
-                            ),
-                          ),
-                        ),
+                  ),
 
-                      // 实时水印层（红线 1：CustomPaint 调用同一份 WatermarkCanvasDrawer）
-                      if (activeConfig != null)
-                        IgnorePointer(
-                          child: WatermarkPreviewWidget(
-                            config: activeConfig,
-                            renderContext: previewContext,
-                          ),
-                        ),
-
-                      // 触摸对焦提示环
-                      if (_focusRingPosition != null)
-                        Positioned(
-                          left: _focusRingPosition!.dx - 28,
-                          top: _focusRingPosition!.dy - 28,
-                          child: IgnorePointer(
-                            child: Container(
-                              width: 56,
-                              height: 56,
-                              decoration: BoxDecoration(
-                                border: Border.all(
-                                  color: Colors.amberAccent,
-                                  width: 2,
-                                ),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                          ),
-                        ),
-
-                      // 变焦倍率提示
-                      if (_cameraManager.currentZoom > 1.05)
-                        Positioned(
-                          top: 10,
-                          right: 12,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.black54,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Text(
-                              '${_cameraManager.currentZoom.toStringAsFixed(1)}x',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                        ),
-
-                      // 悬浮可展开「施工部位 / 备注快捷条」
-                      Positioned(
-                        left: 12,
-                        right: 12,
-                        bottom: 10,
-                        child: _buildQuickPartOverlay(quickParts),
-                      ),
-                    ],
-                  );
-                },
+                  // 悬浮可展开「施工部位 / 备注快捷条」
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: 10,
+                    child: _buildQuickPartOverlay(quickParts),
+                  ),
+                ],
               ),
             ),
 
@@ -853,53 +865,47 @@ class _CameraPageState extends ConsumerState<CameraPage>
                   ),
 
                   // 右侧：模板快切 + 最近成品缩略图
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      InkWell(
-                        borderRadius: BorderRadius.circular(12),
-                        onTap: () =>
-                            _showTemplatePicker(templates, activeTemplate),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 6,
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              if (_lastWatermarkedPath != null &&
-                                  File(_lastWatermarkedPath!).existsSync())
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(6),
-                                  child: Image.file(
-                                    File(_lastWatermarkedPath!),
-                                    width: 28,
-                                    height: 28,
-                                    fit: BoxFit.cover,
-                                  ),
-                                )
-                              else
-                                const Icon(
-                                  Icons.layers_outlined,
-                                  color: Colors.white,
-                                  size: 26,
-                                ),
-                              const SizedBox(height: 4),
-                              Text(
-                                activeTemplate?.name ?? '模板',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 11,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => _showTemplatePicker(templates, activeTemplate),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
                       ),
-                    ],
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          if (_lastWatermarkedPath != null &&
+                              File(_lastWatermarkedPath!).existsSync())
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(6),
+                              child: Image.file(
+                                File(_lastWatermarkedPath!),
+                                width: 28,
+                                height: 28,
+                                fit: BoxFit.cover,
+                              ),
+                            )
+                          else
+                            const Icon(
+                              Icons.layers_outlined,
+                              color: Colors.white,
+                              size: 26,
+                            ),
+                          const SizedBox(height: 4),
+                          Text(
+                            activeTemplate?.name ?? '模板',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -907,6 +913,146 @@ class _CameraPageState extends ConsumerState<CameraPage>
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildCameraViewfinder({
+    required WatermarkTemplateConfig? activeConfig,
+    required WatermarkRenderContext previewContext,
+    required int watermarkQuarterTurns,
+  }) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return ClipRect(
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              if (_cameraInitializing)
+                const Center(
+                  child: CircularProgressIndicator(color: Colors.white),
+                )
+              else if (_cameraError != null)
+                Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        const Icon(
+                          Icons.no_photography_outlined,
+                          color: Colors.white70,
+                          size: 48,
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          _cameraError!,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colors.white70),
+                        ),
+                        const SizedBox(height: 16),
+                        Wrap(
+                          spacing: 12,
+                          children: <Widget>[
+                            FilledButton(
+                              onPressed: _initCamera,
+                              child: const Text('重试打开相机'),
+                            ),
+                            OutlinedButton(
+                              onPressed: () => ref
+                                  .read(locationServiceProvider)
+                                  .openAppSettings(),
+                              child: const Text('前往系统设置'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else if (_cameraManager.controller != null)
+                // 红线 3：仅使用 onTapDown + onScaleStart/Update，严禁同时注册 onPanUpdate
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTapDown: (d) => _onPreviewTapDown(d, constraints),
+                  onScaleStart: (_) {
+                    _baseZoomOnScaleStart = _cameraManager.currentZoom;
+                  },
+                  onScaleUpdate: (details) async {
+                    if (details.pointerCount >= 2 && details.scale != 1.0) {
+                      await _cameraManager.setZoomLevel(
+                        _baseZoomOnScaleStart * details.scale,
+                      );
+                      if (mounted) setState(() {});
+                    }
+                  },
+                  child: FittedBox(
+                    fit: BoxFit.cover,
+                    child: SizedBox(
+                      width: constraints.maxWidth,
+                      child: CameraPreview(_cameraManager.controller!),
+                    ),
+                  ),
+                ),
+
+              // 实时水印层：随手机物理横握方向自动旋转并切换横屏布局
+              if (activeConfig != null)
+                IgnorePointer(
+                  child: RotatedBox(
+                    quarterTurns: watermarkQuarterTurns,
+                    child: WatermarkPreviewWidget(
+                      config: activeConfig,
+                      renderContext: previewContext,
+                    ),
+                  ),
+                ),
+
+              // 触摸对焦提示环
+              if (_focusRingPosition != null)
+                Positioned(
+                  left: _focusRingPosition!.dx - 28,
+                  top: _focusRingPosition!.dy - 28,
+                  child: IgnorePointer(
+                    child: Container(
+                      width: 56,
+                      height: 56,
+                      decoration: BoxDecoration(
+                        border: Border.all(
+                          color: Colors.amberAccent,
+                          width: 2,
+                        ),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                  ),
+                ),
+
+              // 变焦倍率提示
+              if (_cameraManager.currentZoom > 1.05)
+                Positioned(
+                  top: 10,
+                  right: 12,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black54,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      '${_cameraManager.currentZoom.toStringAsFixed(1)}x',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 

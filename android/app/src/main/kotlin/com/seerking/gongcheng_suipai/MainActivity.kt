@@ -2,14 +2,17 @@ package com.seerking.gongcheng_suipai
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.OrientationEventListener
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
@@ -22,13 +25,57 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val IMAGE_ENCODER_CHANNEL = "com.seerking.gongcheng_suipai/image_encoder"
         private const val APP_UPDATER_CHANNEL = "com.seerking.gongcheng_suipai/app_updater"
+        private const val DEVICE_ORIENTATION_CHANNEL = "com.seerking.gongcheng_suipai/device_orientation"
     }
 
     private val ioExecutor = Executors.newCachedThreadPool()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var orientationListener: OrientationEventListener? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            DEVICE_ORIENTATION_CHANNEL
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            private var lastQuarterTurns = 0
+
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                orientationListener?.disable()
+                lastQuarterTurns = 0
+                events?.success(0)
+
+                val listener = object : OrientationEventListener(
+                    applicationContext,
+                    SensorManager.SENSOR_DELAY_NORMAL
+                ) {
+                    override fun onOrientationChanged(orientation: Int) {
+                        if (orientation == ORIENTATION_UNKNOWN) return
+                        // 带滞回区间避免 45° 附近抖动：0=竖屏，1=左横屏(逆时针90°)，3=右横屏(顺时针90°)
+                        val nextTurns = when {
+                            orientation in 60..120 -> 3
+                            orientation in 240..300 -> 1
+                            orientation >= 330 || orientation <= 30 -> 0
+                            else -> lastQuarterTurns
+                        }
+                        if (nextTurns != lastQuarterTurns) {
+                            lastQuarterTurns = nextTurns
+                            mainHandler.post { events?.success(nextTurns) }
+                        }
+                    }
+                }
+                if (listener.canDetectOrientation()) {
+                    listener.enable()
+                }
+                orientationListener = listener
+            }
+
+            override fun onCancel(arguments: Any?) {
+                orientationListener?.disable()
+                orientationListener = null
+            }
+        })
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -259,6 +306,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        orientationListener?.disable()
+        orientationListener = null
         ioExecutor.shutdown()
         super.onDestroy()
     }
