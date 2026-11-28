@@ -13,6 +13,7 @@ import '../../core/watermark/engine/watermark_preview_widget.dart';
 import '../../core/watermark/models/watermark_models.dart';
 import '../project/project_edit_page.dart';
 import '../project/project_service.dart';
+import '../settings/app_settings_service.dart';
 import 'photo_capture_pipeline.dart';
 
 final _allTemplatesStreamProvider = StreamProvider<List<Template>>((ref) {
@@ -271,6 +272,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
       }
 
       // 3. 执行原图落盘 -> 快照 -> 离屏合成 -> 入库 -> 相册双保险
+      final autoSync = ref.read(appSettingsProvider).autoSyncToGallery;
       final result = await ref.read(photoCapturePipelineProvider).processPhoto(
             sourceFilePath: captured.path,
             project: project,
@@ -278,6 +280,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
             partName: _partController.text,
             remark: _remarkController.text,
             location: loc,
+            syncToGallery: autoSync,
           );
 
       if (!mounted) return;
@@ -383,6 +386,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
     });
 
     try {
+      final autoSync = ref.read(appSettingsProvider).autoSyncToGallery;
       final results =
           await ref.read(photoCapturePipelineProvider).importAndStampFromGallery(
                 pickedFiles: picked,
@@ -390,6 +394,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
                 template: template,
                 partName: partText,
                 remark: remarkText,
+                syncToGallery: autoSync,
               );
       if (!mounted) return;
       if (results.isNotEmpty) {
