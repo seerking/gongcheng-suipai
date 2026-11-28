@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../app/router.dart';
 import '../../core/database/app_database.dart';
 import '../../core/storage/app_storage_service.dart';
 import '../../core/watermark/presets/preset_templates.dart';
@@ -158,11 +159,36 @@ class _CameraPageState extends ConsumerState<CameraPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
+                    '阶段 2：水印渲染与离屏合成验收',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  const Text('进入调试页可同屏比对 CustomPaint 实时预览与 PictureRecorder 离屏合成成品，并执行横竖图切换、超长文本折行与 20 张高清连拍压测。'),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).pushNamed(AppRoutes.watermarkDebug);
+                    },
+                    icon: const Icon(Icons.layers),
+                    label: const Text('打开水印渲染调试页'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
                     '阶段 1 就绪状态',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                   const SizedBox(height: 8),
-                  const Text('相机拍照与实时水印模块将于阶段 2 / 阶段 4 接入，当前用于验收阶段 1 骨架、存储目录与 Drift 数据层。'),
+                  const Text('相机拍照与定位模块将于阶段 4 接入，下方保留阶段 1 存储目录与 Drift 数据层自检面板。'),
                 ],
               ),
             ),

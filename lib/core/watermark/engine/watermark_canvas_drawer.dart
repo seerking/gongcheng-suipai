@@ -1,2 +1,415 @@
-/// 纯 dart:ui Canvas 水印绘制核心（阶段 2 实现，严禁依赖 BuildContext，遵守红线 1、2、7）。
-abstract class WatermarkCanvasDrawer {}
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import '../models/watermark_models.dart';
+
+/// 水印绘制后的实际画布边界，供预览交互与模板配置器复用。
+class WatermarkPanelBounds {
+  const WatermarkPanelBounds({
+    required this.rect,
+    required this.scaleFactor,
+  });
+
+  final ui.Rect rect;
+  final double scaleFactor;
+}
+
+/// 纯 `dart:ui` Canvas 统一水印绘制核心（严格遵守红线 1、2、7，严禁依赖 BuildContext 与 Widget 树）。
+///
+/// - 实时预览：`WatermarkPreviewWidget` 通过 `CustomPaint` 调用本类。
+/// - 后台合成：`WatermarkComposer` 通过 `ui.PictureRecorder` + `ui.Canvas` 调用本类。
+class WatermarkCanvasDrawer {
+  const WatermarkCanvasDrawer();
+
+  /// 在指定画布上绘制工程水印，返回实际绘制的水印面板边界。
+  WatermarkPanelBounds draw({
+    required ui.Canvas canvas,
+    required ui.Size canvasSize,
+    required WatermarkTemplateConfig config,
+    required WatermarkRenderContext context,
+    ui.Image? logoImage,
+  }) {
+    if (canvasSize.width <= 0 || canvasSize.height <= 0) {
+      return const WatermarkPanelBounds(rect: ui.Rect.zero, scaleFactor: 1.0);
+    }
+
+    final isLandscape = canvasSize.width > canvasSize.height;
+    final layout = config.layoutForOrientation(isLandscape: isLandscape);
+    final style = config.style;
+
+    // 红线 2：所有字号、边距、圆角基于基准短边 1080.0 等比缩放。
+    final baseShortSide =
+        config.baseShortSide > 0 ? config.baseShortSide : 1080.0;
+    final shortSide = math.min(canvasSize.width, canvasSize.height);
+    final scaleFactor = (shortSide / baseShortSide) * layout.scale;
+
+    final padding = style.padding * scaleFactor;
+    final borderRadius = style.borderRadius * scaleFactor;
+    final titleFontSize = style.titleFontSize * scaleFactor;
+    final baseFontSize = style.baseFontSize * scaleFactor;
+    final rowGap = 8.0 * scaleFactor;
+    final headerVerticalPad = padding * 0.72;
+
+    final visibleFields = config.fields.where((f) => f.visible).toList();
+    WatermarkField? headerField;
+    final bodyFields = <WatermarkField>[];
+    for (final field in visibleFields) {
+      if (field.isHeader && headerField == null) {
+        headerField = field;
+      } else {
+        bodyFields.add(field);
+      }
+    }
+
+    final hasLogo = config.logoConfig.visible && logoImage != null;
+    final logoSize = hasLogo ? config.logoConfig.size * scaleFactor : 0.0;
+    final logoGap = hasLogo ? 14.0 * scaleFactor : 0.0;
+
+    // 面板最大宽度由归一化 maxWidth 控制，自动折行防止超长文本溢出。
+    final maxPanelWidth = (canvasSize.width * layout.maxWidth)
+        .clamp(120.0 * scaleFactor, canvasSize.width);
+    final innerMaxWidth = math.max(40.0, maxPanelWidth - padding * 2);
+
+    final shadows = style.textShadow
+        ? <ui.Shadow>[
+            ui.Shadow(
+              color: const ui.Color(0xCC000000),
+              offset: ui.Offset(1.5 * scaleFactor, 1.5 * scaleFactor),
+              blurRadius: 3.5 * scaleFactor,
+            ),
+          ]
+        : null;
+
+    // 1. 排版标题栏（支持自动折行 + 顶部 LOGO 避让）
+    ui.Paragraph? headerParagraph;
+    var headerHeight = 0.0;
+    final logoInHeader = hasLogo &&
+        (config.logoConfig.position == WatermarkLogoPosition.topLeft ||
+            config.logoConfig.position == WatermarkLogoPosition.topRight);
+
+    if (headerField != null) {
+      final headerValue = context.resolveFieldValue(headerField).trim();
+      final headerText = headerValue.isEmpty ? '未命名工程' : headerValue;
+      final headerTextWidth = logoInHeader
+          ? math.max(40.0, innerMaxWidth - logoSize - logoGap)
+          : innerMaxWidth;
+
+      headerParagraph = _buildParagraph(
+        text: headerText,
+        color: _applyOpacity(style.textColor, layout.opacity),
+        fontSize: titleFontSize,
+        fontWeight: ui.FontWeight.w700,
+        lineHeight: style.lineSpacing,
+        shadows: shadows,
+        maxWidth: headerTextWidth,
+      );
+
+      final textHeight = headerParagraph.height;
+      final contentHeight =
+          logoInHeader ? math.max(textHeight, logoSize) : textHeight;
+      headerHeight = contentHeight + headerVerticalPad * 2;
+    }
+
+    // 2. 排版正文每一行（长文本按 maxWidth 自动折行并动态撑开底板高度）
+    final bodyParagraphs = <ui.Paragraph>[];
+    var bodyContentHeight = 0.0;
+    final logoInFooter = hasLogo && !logoInHeader;
+    final bodyTextWidth = logoInFooter
+        ? math.max(40.0, innerMaxWidth - logoSize - logoGap)
+        : innerMaxWidth;
+
+    for (final field in bodyFields) {
+      final rawValue = context.resolveFieldValue(field).trim();
+      if (rawValue.isEmpty) continue;
+
+      final labelPrefix =
+          field.label.trim().isEmpty ? '' : '${field.label.trim()}：';
+      final paragraph = _buildLabelValueParagraph(
+        label: labelPrefix,
+        value: rawValue,
+        labelColor: _applyOpacity(style.accentColor, layout.opacity),
+        valueColor: _applyOpacity(style.textColor, layout.opacity),
+        fontSize: baseFontSize,
+        fontWeight: style.fontWeight,
+        lineHeight: style.lineSpacing,
+        shadows: shadows,
+        maxWidth: bodyTextWidth,
+      );
+      bodyParagraphs.add(paragraph);
+      bodyContentHeight += paragraph.height;
+    }
+
+    if (bodyParagraphs.length > 1) {
+      bodyContentHeight += rowGap * (bodyParagraphs.length - 1);
+    }
+    if (logoInFooter) {
+      bodyContentHeight = math.max(bodyContentHeight, logoSize);
+    }
+
+    final bodySectionHeight =
+        bodyParagraphs.isEmpty && !logoInFooter ? 0.0 : bodyContentHeight + padding * 2;
+    final totalHeight = math.min(
+      canvasSize.height,
+      headerHeight + bodySectionHeight,
+    );
+    final panelWidth = maxPanelWidth;
+
+    // 3. 计算最终面板位置并执行 [0, canvasSize] 边界钳制，严禁越界。
+    final origin = _resolveClampedOrigin(
+      canvasSize: canvasSize,
+      panelSize: ui.Size(panelWidth, totalHeight),
+      layout: layout,
+    );
+    final panelRect = ui.Rect.fromLTWH(
+      origin.dx,
+      origin.dy,
+      panelWidth,
+      totalHeight,
+    );
+
+    canvas.save();
+
+    // 4. 绘制半透明圆角底板与标题栏背景
+    final panelRRect = ui.RRect.fromRectAndRadius(
+      panelRect,
+      ui.Radius.circular(borderRadius),
+    );
+    final bgColor = _applyOpacity(style.backgroundColor, layout.opacity);
+    if (bgColor.a > 0) {
+      final bgPaint = ui.Paint()..color = bgColor;
+      canvas.drawRRect(panelRRect, bgPaint);
+    }
+
+    if (headerHeight > 0) {
+      final hdrColor = _applyOpacity(style.headerColor, layout.opacity);
+      if (hdrColor.a > 0) {
+        canvas.save();
+        canvas.clipRRect(panelRRect);
+        final headerRect = ui.Rect.fromLTWH(
+          panelRect.left,
+          panelRect.top,
+          panelRect.width,
+          headerHeight,
+        );
+        canvas.drawRect(headerRect, ui.Paint()..color = hdrColor);
+        canvas.restore();
+      }
+    }
+
+    // 5. 绘制标题文字与顶部 LOGO
+    if (headerParagraph != null) {
+      final isLogoLeft =
+          logoInHeader && config.logoConfig.position == WatermarkLogoPosition.topLeft;
+      final isLogoRight =
+          logoInHeader && config.logoConfig.position == WatermarkLogoPosition.topRight;
+
+      final textLeft = panelRect.left + padding + (isLogoLeft ? logoSize + logoGap : 0.0);
+      final textTop =
+          panelRect.top + (headerHeight - headerParagraph.height) / 2.0;
+      canvas.drawParagraph(headerParagraph, ui.Offset(textLeft, textTop));
+
+      if (logoInHeader) {
+        final logoLeft = isLogoRight
+            ? panelRect.right - padding - logoSize
+            : panelRect.left + padding;
+        final logoTop = panelRect.top + (headerHeight - logoSize) / 2.0;
+        _drawLogo(
+          canvas: canvas,
+          logoImage: logoImage,
+          targetRect: ui.Rect.fromLTWH(logoLeft, logoTop, logoSize, logoSize),
+          opacity: config.logoConfig.opacity * layout.opacity,
+        );
+      }
+    }
+
+    // 6. 绘制正文行与底部 LOGO
+    if (bodyParagraphs.isNotEmpty || logoInFooter) {
+      final bodyTop = panelRect.top + headerHeight + padding;
+      final isLogoBottomLeft = logoInFooter &&
+          config.logoConfig.position == WatermarkLogoPosition.bottomLeft;
+      final isLogoBottomRight = logoInFooter &&
+          config.logoConfig.position == WatermarkLogoPosition.bottomRight;
+
+      final textLeft =
+          panelRect.left + padding + (isLogoBottomLeft ? logoSize + logoGap : 0.0);
+      var cursorY = bodyTop;
+      for (final paragraph in bodyParagraphs) {
+        canvas.drawParagraph(paragraph, ui.Offset(textLeft, cursorY));
+        cursorY += paragraph.height + rowGap;
+      }
+
+      if (logoInFooter) {
+        final logoLeft = isLogoBottomRight
+            ? panelRect.right - padding - logoSize
+            : panelRect.left + padding;
+        final logoTop = panelRect.bottom - padding - logoSize;
+        _drawLogo(
+          canvas: canvas,
+          logoImage: logoImage,
+          targetRect: ui.Rect.fromLTWH(logoLeft, logoTop, logoSize, logoSize),
+          opacity: config.logoConfig.opacity * layout.opacity,
+        );
+      }
+    }
+
+    canvas.restore();
+
+    return WatermarkPanelBounds(
+      rect: panelRect,
+      scaleFactor: scaleFactor,
+    );
+  }
+
+  /// 根据九宫格锚点与归一化坐标计算面板左上角位置，并钳制在画布内部。
+  ui.Offset _resolveClampedOrigin({
+    required ui.Size canvasSize,
+    required ui.Size panelSize,
+    required WatermarkLayout layout,
+  }) {
+    final maxLeft = math.max(0.0, canvasSize.width - panelSize.width);
+    final maxTop = math.max(0.0, canvasSize.height - panelSize.height);
+
+    double left = canvasSize.width * layout.x;
+    double top = canvasSize.height * layout.y;
+
+    // 对于居中/右侧/底部停靠的语义做智能贴边辅助，同时保留归一化 x/y 微调能力。
+    switch (layout.anchor) {
+      case WatermarkAnchor.topCenter:
+      case WatermarkAnchor.center:
+      case WatermarkAnchor.bottomCenter:
+        if ((layout.x - 0.5).abs() < 0.02 || layout.x <= 0.04) {
+          left = (canvasSize.width - panelSize.width) / 2.0;
+        }
+        break;
+      case WatermarkAnchor.topRight:
+      case WatermarkAnchor.centerRight:
+      case WatermarkAnchor.bottomRight:
+        if (left + panelSize.width > canvasSize.width) {
+          left = maxLeft;
+        }
+        break;
+      case WatermarkAnchor.topLeft:
+      case WatermarkAnchor.centerLeft:
+      case WatermarkAnchor.bottomLeft:
+        break;
+    }
+
+    return ui.Offset(
+      left.clamp(0.0, maxLeft),
+      top.clamp(0.0, maxTop),
+    );
+  }
+
+  ui.Paragraph _buildParagraph({
+    required String text,
+    required ui.Color color,
+    required double fontSize,
+    required ui.FontWeight fontWeight,
+    required double lineHeight,
+    required List<ui.Shadow>? shadows,
+    required double maxWidth,
+  }) {
+    final builder = ui.ParagraphBuilder(
+      ui.ParagraphStyle(
+        textAlign: ui.TextAlign.left,
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        height: lineHeight,
+      ),
+    )..pushStyle(
+        ui.TextStyle(
+          color: color,
+          fontSize: fontSize,
+          fontWeight: fontWeight,
+          height: lineHeight,
+          shadows: shadows,
+        ),
+      );
+    builder.addText(text);
+    final paragraph = builder.build();
+    paragraph.layout(ui.ParagraphConstraints(width: maxWidth));
+    return paragraph;
+  }
+
+  ui.Paragraph _buildLabelValueParagraph({
+    required String label,
+    required String value,
+    required ui.Color labelColor,
+    required ui.Color valueColor,
+    required double fontSize,
+    required ui.FontWeight fontWeight,
+    required double lineHeight,
+    required List<ui.Shadow>? shadows,
+    required double maxWidth,
+  }) {
+    final builder = ui.ParagraphBuilder(
+      ui.ParagraphStyle(
+        textAlign: ui.TextAlign.left,
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        height: lineHeight,
+      ),
+    );
+
+    if (label.isNotEmpty) {
+      builder.pushStyle(
+        ui.TextStyle(
+          color: labelColor,
+          fontSize: fontSize,
+          fontWeight: ui.FontWeight.w600,
+          height: lineHeight,
+          shadows: shadows,
+        ),
+      );
+      builder.addText(label);
+      builder.pop();
+    }
+
+    builder.pushStyle(
+      ui.TextStyle(
+        color: valueColor,
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        height: lineHeight,
+        shadows: shadows,
+      ),
+    );
+    builder.addText(value);
+    builder.pop();
+
+    final paragraph = builder.build();
+    paragraph.layout(ui.ParagraphConstraints(width: maxWidth));
+    return paragraph;
+  }
+
+  void _drawLogo({
+    required ui.Canvas canvas,
+    required ui.Image logoImage,
+    required ui.Rect targetRect,
+    required double opacity,
+  }) {
+    final imgW = logoImage.width.toDouble();
+    final imgH = logoImage.height.toDouble();
+    if (imgW <= 0 || imgH <= 0) return;
+
+    final scale = math.min(targetRect.width / imgW, targetRect.height / imgH);
+    final drawW = imgW * scale;
+    final drawH = imgH * scale;
+    final dstRect = ui.Rect.fromLTWH(
+      targetRect.left + (targetRect.width - drawW) / 2.0,
+      targetRect.top + (targetRect.height - drawH) / 2.0,
+      drawW,
+      drawH,
+    );
+    final srcRect = ui.Rect.fromLTWH(0, 0, imgW, imgH);
+    final paint = ui.Paint()
+      ..filterQuality = ui.FilterQuality.high
+      ..color = ui.Color.fromRGBO(255, 255, 255, opacity.clamp(0.0, 1.0));
+    canvas.drawImageRect(logoImage, srcRect, dstRect, paint);
+  }
+
+  ui.Color _applyOpacity(ui.Color color, double factor) {
+    final nextAlpha = (color.a * factor).clamp(0.0, 1.0);
+    return color.withValues(alpha: nextAlpha);
+  }
+}

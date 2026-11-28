@@ -6,6 +6,7 @@ import '../features/photo/photo_archive_page.dart';
 import '../features/project/project_list_page.dart';
 import '../features/settings/settings_page.dart';
 import '../features/template/template_list_page.dart';
+import '../features/watermark_debug/watermark_debug_page.dart';
 
 /// 应用路由名称与路由生成器。
 class AppRoutes {
@@ -17,6 +18,7 @@ class AppRoutes {
   static const String photos = '/photos';
   static const String templates = '/templates';
   static const String settings = '/settings';
+  static const String watermarkDebug = '/watermark-debug';
 }
 
 class AppRouter {
@@ -52,6 +54,11 @@ class AppRouter {
       case AppRoutes.settings:
         return MaterialPageRoute<void>(
           builder: (_) => const SettingsPage(),
+          settings: settings,
+        );
+      case AppRoutes.watermarkDebug:
+        return MaterialPageRoute<void>(
+          builder: (_) => const WatermarkDebugPage(),
           settings: settings,
         );
       default:

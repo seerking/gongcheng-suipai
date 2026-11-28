@@ -1,0 +1,266 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+/// 远端版本发布信息（来自 GitHub Releases）。
+class AppReleaseInfo {
+  const AppReleaseInfo({
+    required this.versionName,
+    required this.tagName,
+    required this.releaseNotes,
+    required this.apkDownloadUrl,
+    required this.apkFileName,
+    required this.apkSizeBytes,
+    required this.htmlUrl,
+  });
+
+  final String versionName;
+  final String tagName;
+  final String releaseNotes;
+  final String apkDownloadUrl;
+  final String apkFileName;
+  final int apkSizeBytes;
+  final String htmlUrl;
+}
+
+/// 检查更新结果。
+class AppUpdateCheckResult {
+  const AppUpdateCheckResult({
+    required this.currentVersion,
+    required this.hasUpdate,
+    this.release,
+    this.errorMessage,
+  });
+
+  final String currentVersion;
+  final bool hasUpdate;
+  final AppReleaseInfo? release;
+  final String? errorMessage;
+}
+
+/// 应用内推送升级服务：
+/// - 启动静默检查 / 设置页手动检查 GitHub Releases 最新版。
+/// - 离线或网络超时时安全返回，不阻塞核心拍照与离线业务。
+/// - 支持流式下载 APK 并通过 Android FileProvider 拉起系统安装器覆盖升级。
+class AppUpdateService {
+  AppUpdateService({
+    this.repoOwner = 'seerking',
+    this.repoName = 'gongcheng-suipai',
+    http.Client? httpClient,
+  }) : _httpClient = httpClient ?? http.Client();
+
+  static const MethodChannel _updaterChannel =
+      MethodChannel('com.seerking.gongcheng_suipai/app_updater');
+
+  final String repoOwner;
+  final String repoName;
+  final http.Client _httpClient;
+
+  Uri get _latestReleaseApiUri => Uri.parse(
+        'https://api.github.com/repos/$repoOwner/$repoName/releases/latest',
+      );
+
+  Future<String> getCurrentVersion() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      return info.version;
+    } catch (_) {
+      return '1.0.0';
+    }
+  }
+
+  /// 检查 GitHub Releases 是否有更新版本。
+  Future<AppUpdateCheckResult> checkForUpdate({
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    final currentVersion = await getCurrentVersion();
+    try {
+      final response = await _httpClient.get(
+        _latestReleaseApiUri,
+        headers: const <String, String>{
+          'Accept': 'application/vnd.github+json',
+          'User-Agent': 'gongcheng-suipai-app',
+        },
+      ).timeout(timeout);
+
+      if (response.statusCode == 404) {
+        return AppUpdateCheckResult(
+          currentVersion: currentVersion,
+          hasUpdate: false,
+        );
+      }
+      if (response.statusCode != 200) {
+        return AppUpdateCheckResult(
+          currentVersion: currentVersion,
+          hasUpdate: false,
+          errorMessage: '检查更新失败（HTTP ${response.statusCode}）',
+        );
+      }
+
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map) {
+        return AppUpdateCheckResult(
+          currentVersion: currentVersion,
+          hasUpdate: false,
+          errorMessage: '版本数据格式异常',
+        );
+      }
+
+      final data = Map<String, dynamic>.from(decoded);
+      final tagName = (data['tag_name'] as String? ?? '').trim();
+      final remoteVersion = normalizeVersion(tagName);
+      final releaseNotes = (data['body'] as String? ?? '').trim();
+      final htmlUrl = (data['html_url'] as String? ?? '').trim();
+
+      String? apkUrl;
+      String? apkName;
+      var apkSize = 0;
+
+      final assets = data['assets'];
+      if (assets is List) {
+        for (final item in assets) {
+          if (item is Map) {
+            final name = (item['name'] as String? ?? '').trim();
+            if (name.toLowerCase().endsWith('.apk')) {
+              apkName = name;
+              apkUrl = (item['browser_download_url'] as String? ?? '').trim();
+              apkSize = (item['size'] as num?)?.toInt() ?? 0;
+              break;
+            }
+          }
+        }
+      }
+
+      if (remoteVersion.isEmpty || apkUrl == null || apkUrl.isEmpty) {
+        return AppUpdateCheckResult(
+          currentVersion: currentVersion,
+          hasUpdate: false,
+        );
+      }
+
+      final hasUpdate = isNewerVersion(remoteVersion, currentVersion);
+      return AppUpdateCheckResult(
+        currentVersion: currentVersion,
+        hasUpdate: hasUpdate,
+        release: AppReleaseInfo(
+          versionName: remoteVersion,
+          tagName: tagName,
+          releaseNotes: releaseNotes.isEmpty ? '包含功能优化与稳定性改进。' : releaseNotes,
+          apkDownloadUrl: apkUrl,
+          apkFileName: apkName ?? 'gongcheng_suipai_$remoteVersion.apk',
+          apkSizeBytes: apkSize,
+          htmlUrl: htmlUrl,
+        ),
+      );
+    } catch (_) {
+      return AppUpdateCheckResult(
+        currentVersion: currentVersion,
+        hasUpdate: false,
+        errorMessage: '当前无法连接更新服务器（离线模式下不影响正常使用）',
+      );
+    }
+  }
+
+  /// 流式下载 APK 到应用缓存目录并回调下载进度 `[0.0, 1.0]`。
+  Future<String> downloadApk({
+    required AppReleaseInfo release,
+    required void Function(double progress, int receivedBytes, int totalBytes)
+        onProgress,
+  }) async {
+    final cacheDir = await getTemporaryDirectory();
+    final safeName =
+        release.apkFileName.replaceAll(RegExp(r'[^a-zA-Z0-9._\-]'), '_');
+    final targetPath = p.join(cacheDir.path, safeName);
+    final file = File(targetPath);
+
+    final request = http.Request('GET', Uri.parse(release.apkDownloadUrl));
+    request.headers['User-Agent'] = 'gongcheng-suipai-app';
+
+    final response = await _httpClient
+        .send(request)
+        .timeout(const Duration(seconds: 30));
+
+    if (response.statusCode != 200) {
+      throw HttpException('下载失败（HTTP ${response.statusCode}）');
+    }
+
+    final totalBytes = response.contentLength ?? release.apkSizeBytes;
+    var receivedBytes = 0;
+
+    final sink = file.openWrite();
+    try {
+      await for (final chunk in response.stream) {
+        sink.add(chunk);
+        receivedBytes += chunk.length;
+        final progress = totalBytes > 0
+            ? (receivedBytes / totalBytes).clamp(0.0, 1.0)
+            : 0.0;
+        onProgress(progress, receivedBytes, totalBytes);
+      }
+      await sink.flush();
+    } finally {
+      await sink.close();
+    }
+
+    return targetPath;
+  }
+
+  /// 调用 Android 原生 FileProvider 拉起系统 APK 安装界面。
+  Future<void> installApk(String apkPath) async {
+    if (!Platform.isAndroid) {
+      throw UnsupportedError('应用内 APK 安装仅支持 Android 设备。');
+    }
+    await _updaterChannel.invokeMethod<bool>(
+      'installApk',
+      <String, Object?>{'apkPath': apkPath},
+    );
+  }
+
+  /// 清理前缀 `v` 与构建号后缀（如 `v1.2.3+4` -> `1.2.3`）。
+  static String normalizeVersion(String raw) {
+    var v = raw.trim();
+    if (v.startsWith('v') || v.startsWith('V')) {
+      v = v.substring(1);
+    }
+    final plusIndex = v.indexOf('+');
+    if (plusIndex >= 0) {
+      v = v.substring(0, plusIndex);
+    }
+    final dashIndex = v.indexOf('-');
+    if (dashIndex >= 0) {
+      v = v.substring(0, dashIndex);
+    }
+    return v.trim();
+  }
+
+  /// 语义化版本号比较：当 `remote > current` 时返回 `true`。
+  static bool isNewerVersion(String remote, String current) {
+    final rParts = normalizeVersion(remote)
+        .split('.')
+        .map((e) => int.tryParse(e) ?? 0)
+        .toList();
+    final cParts = normalizeVersion(current)
+        .split('.')
+        .map((e) => int.tryParse(e) ?? 0)
+        .toList();
+
+    final maxLen = rParts.length > cParts.length ? rParts.length : cParts.length;
+    for (var i = 0; i < maxLen; i++) {
+      final r = i < rParts.length ? rParts[i] : 0;
+      final c = i < cParts.length ? cParts[i] : 0;
+      if (r > c) return true;
+      if (r < c) return false;
+    }
+    return false;
+  }
+}
+
+final appUpdateServiceProvider = Provider<AppUpdateService>((ref) {
+  return AppUpdateService();
+});

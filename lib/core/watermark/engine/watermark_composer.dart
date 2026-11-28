@@ -1,2 +1,301 @@
-/// PictureRecorder 离屏水印合成器（阶段 2 实现，严禁依赖 BuildContext，遵守红线 1、4、7）。
-abstract class WatermarkComposer {}
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/services.dart';
+
+import '../models/watermark_models.dart';
+import 'watermark_canvas_drawer.dart';
+
+/// 离屏水印合成结果。
+class WatermarkComposeResult {
+  const WatermarkComposeResult({
+    required this.outputPath,
+    required this.width,
+    required this.height,
+    required this.elapsedMs,
+  });
+
+  final String outputPath;
+  final int width;
+  final int height;
+  final int elapsedMs;
+}
+
+/// 纯 `dart:ui` `PictureRecorder` 离屏水印合成器（严格遵守红线 1、2、4、7）。
+///
+/// - 严禁依赖 `BuildContext` 与 `RepaintBoundary.toImage()`。
+/// - 原图最长边超过 3000px 时自动等比降采样至 <= 3000px。
+/// - 所有 `ui.ImmutableBuffer`、`ui.ImageDescriptor`、`ui.Codec`、`ui.Image`、`ui.Picture`
+///   均在 `try-finally` 中显式 `.dispose()` 释放。
+class WatermarkComposer {
+  const WatermarkComposer({
+    this.drawer = const WatermarkCanvasDrawer(),
+  });
+
+  static const int maxLongSidePx = 3000;
+  static const MethodChannel _encoderChannel =
+      MethodChannel('com.seerking.gongcheng_suipai/image_encoder');
+
+  final WatermarkCanvasDrawer drawer;
+
+  /// 读取原图文件、离屏合成水印并输出成品图（Android 上通过原生 Bitmap 高速输出 JPEG）。
+  Future<WatermarkComposeResult> composeFromFile({
+    required String sourceImagePath,
+    required String outputImagePath,
+    required WatermarkTemplateConfig config,
+    required WatermarkRenderContext renderContext,
+    int jpegQuality = 92,
+  }) async {
+    final sourceFile = File(sourceImagePath);
+    if (!await sourceFile.exists()) {
+      throw FileSystemException('原图文件不存在', sourceImagePath);
+    }
+    final bytes = await sourceFile.readAsBytes();
+    return composeFromBytes(
+      sourceBytes: bytes,
+      outputImagePath: outputImagePath,
+      config: config,
+      renderContext: renderContext,
+      jpegQuality: jpegQuality,
+    );
+  }
+
+  /// 从图片字节离屏合成带水印照片并落盘。
+  Future<WatermarkComposeResult> composeFromBytes({
+    required Uint8List sourceBytes,
+    required String outputImagePath,
+    required WatermarkTemplateConfig config,
+    required WatermarkRenderContext renderContext,
+    int jpegQuality = 92,
+  }) async {
+    final stopwatch = Stopwatch()..start();
+
+    ui.ImmutableBuffer? srcBuffer;
+    ui.ImageDescriptor? srcDescriptor;
+    ui.Codec? srcCodec;
+    ui.Image? srcImage;
+
+    ui.Codec? logoCodec;
+    ui.Image? logoImage;
+
+    ui.Picture? picture;
+    ui.Image? composedImage;
+
+    try {
+      // 1. 解析原始尺寸，遵守红线 4：最长边超过 3000px 时等比降采样。
+      srcBuffer = await ui.ImmutableBuffer.fromUint8List(sourceBytes);
+      srcDescriptor = await ui.ImageDescriptor.encoded(srcBuffer);
+      final rawW = srcDescriptor.width;
+      final rawH = srcDescriptor.height;
+
+      int? targetWidth;
+      int? targetHeight;
+      if (math.max(rawW, rawH) > maxLongSidePx) {
+        if (rawW >= rawH) {
+          targetWidth = maxLongSidePx;
+        } else {
+          targetHeight = maxLongSidePx;
+        }
+      }
+
+      srcCodec = await ui.instantiateImageCodec(
+        sourceBytes,
+        targetWidth: targetWidth,
+        targetHeight: targetHeight,
+      );
+      final srcFrame = await srcCodec.getNextFrame();
+      srcImage = srcFrame.image;
+
+      // 2. 可选加载企业/工程 LOGO（同样降采样并纳入 try-finally 释放）。
+      final logoPath = renderContext.logoPath;
+      if (config.logoConfig.visible &&
+          logoPath != null &&
+          logoPath.trim().isNotEmpty) {
+        final logoFile = File(logoPath);
+        if (await logoFile.exists()) {
+          final logoBytes = await logoFile.readAsBytes();
+          logoCodec = await ui.instantiateImageCodec(
+            logoBytes,
+            targetWidth: 512,
+          );
+          final logoFrame = await logoCodec.getNextFrame();
+          logoImage = logoFrame.image;
+        }
+      }
+
+      // 3. 使用 PictureRecorder + Canvas 绘制原图与同一份 WatermarkCanvasDrawer。
+      final width = srcImage.width;
+      final height = srcImage.height;
+      final canvasSize = ui.Size(width.toDouble(), height.toDouble());
+
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(
+        recorder,
+        ui.Rect.fromLTWH(0, 0, canvasSize.width, canvasSize.height),
+      );
+
+      canvas.drawImage(srcImage, ui.Offset.zero, ui.Paint());
+      drawer.draw(
+        canvas: canvas,
+        canvasSize: canvasSize,
+        config: config,
+        context: renderContext,
+        logoImage: logoImage,
+      );
+
+      picture = recorder.endRecording();
+      composedImage = await picture.toImage(width, height);
+
+      // 4. 输出成品文件（Android 走原生高速 JPEG 编码，非 Android/测试环境回退 PNG）。
+      await _writeComposedImage(
+        image: composedImage,
+        outputPath: outputImagePath,
+        jpegQuality: jpegQuality,
+      );
+
+      stopwatch.stop();
+      return WatermarkComposeResult(
+        outputPath: outputImagePath,
+        width: width,
+        height: height,
+        elapsedMs: stopwatch.elapsedMilliseconds,
+      );
+    } finally {
+      // 红线 4：严格释放所有原生图像与图形资源，防止连拍内存泄漏。
+      composedImage?.dispose();
+      picture?.dispose();
+      logoImage?.dispose();
+      logoCodec?.dispose();
+      srcImage?.dispose();
+      srcCodec?.dispose();
+      srcDescriptor?.dispose();
+      srcBuffer?.dispose();
+    }
+  }
+
+  /// 生成一张纯内存测试底图（用于阶段 2 调试页无相机时的横图/竖图压测）。
+  Future<Uint8List> generateTestPhotoBytes({
+    required int width,
+    required int height,
+    String? title,
+  }) async {
+    ui.Picture? picture;
+    ui.Image? image;
+    try {
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(
+        recorder,
+        ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+      );
+
+      final gradient = ui.Gradient.linear(
+        ui.Offset.zero,
+        ui.Offset(width.toDouble(), height.toDouble()),
+        const <ui.Color>[
+          ui.Color(0xFF1E3A5F),
+          ui.Color(0xFF2E5B88),
+          ui.Color(0xFF3E7B9C),
+        ],
+        const <double>[0.0, 0.55, 1.0],
+      );
+      canvas.drawRect(
+        ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+        ui.Paint()..shader = gradient,
+      );
+
+      // 绘制参考网格线便于肉眼比对预览与成品的位置一致性
+      final gridPaint = ui.Paint()
+        ..color = const ui.Color(0x33FFFFFF)
+        ..strokeWidth = math.max(1.0, math.min(width, height) / 600.0);
+      for (var i = 1; i < 6; i++) {
+        final x = width * (i / 6.0);
+        final y = height * (i / 6.0);
+        canvas.drawLine(
+          ui.Offset(x, 0),
+          ui.Offset(x, height.toDouble()),
+          gridPaint,
+        );
+        canvas.drawLine(
+          ui.Offset(0, y),
+          ui.Offset(width.toDouble(), y),
+          gridPaint,
+        );
+      }
+
+      if (title != null && title.isNotEmpty) {
+        final fontSize = math.min(width, height) * 0.045;
+        final builder = ui.ParagraphBuilder(
+          ui.ParagraphStyle(
+            textAlign: ui.TextAlign.center,
+            fontSize: fontSize,
+          ),
+        )..pushStyle(
+            ui.TextStyle(
+              color: const ui.Color(0xAAFFFFFF),
+              fontSize: fontSize,
+              fontWeight: ui.FontWeight.w600,
+            ),
+          );
+        builder.addText(title);
+        final paragraph = builder.build()
+          ..layout(ui.ParagraphConstraints(width: width.toDouble()));
+        canvas.drawParagraph(
+          paragraph,
+          ui.Offset(0, height * 0.12),
+        );
+      }
+
+      picture = recorder.endRecording();
+      image = await picture.toImage(width, height);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (byteData == null) {
+        throw StateError('Failed to encode test photo bytes.');
+      }
+      return byteData.buffer.asUint8List();
+    } finally {
+      image?.dispose();
+      picture?.dispose();
+    }
+  }
+
+  Future<void> _writeComposedImage({
+    required ui.Image image,
+    required String outputPath,
+    required int jpegQuality,
+  }) async {
+    final outFile = File(outputPath);
+    if (!await outFile.parent.exists()) {
+      await outFile.parent.create(recursive: true);
+    }
+
+    if (Platform.isAndroid) {
+      final rgbaData =
+          await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (rgbaData == null) {
+        throw StateError('Failed to extract RGBA bytes from composed image.');
+      }
+      try {
+        await _encoderChannel.invokeMethod<String>(
+          'encodeRgbaToJpeg',
+          <String, Object?>{
+            'rgbaBytes': rgbaData.buffer.asUint8List(),
+            'width': image.width,
+            'height': image.height,
+            'quality': jpegQuality,
+            'outputPath': outputPath,
+          },
+        );
+        return;
+      } on MissingPluginException {
+        // 单元测试等无原生通道环境自动回退 PNG 写入
+      }
+    }
+
+    final pngData = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (pngData == null) {
+      throw StateError('Failed to encode composed image.');
+    }
+    await outFile.writeAsBytes(pngData.buffer.asUint8List(), flush: true);
+  }
+}
