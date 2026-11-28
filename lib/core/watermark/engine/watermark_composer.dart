@@ -4,7 +4,6 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 
-import '../../camera/exif_helper.dart';
 import '../models/watermark_models.dart';
 import 'watermark_canvas_drawer.dart';
 
@@ -134,22 +133,21 @@ class WatermarkComposer {
         }
       }
 
-      // 3. 精准对齐照片方向与物理握持方向（支持 0° / 90° / 180° 倒置 / 270° 四向，绝不与水印相反）：
-      // - Skia 的 instantiateImageCodec 会自动应用 JPEG 中的 EXIF Orientation（3/6/8）。
-      // - 若 CameraX 已经写入非 1 的 EXIF 方向，则照片已正向，严禁重复旋转。
-      // - 若因系统方向锁定 CameraX 仍按 EXIF=1 竖屏落盘，则按预览旋转角的逆角 (4 - previewTurns) % 4 将照片转正。
-      final exif = await ExifHelper.parseFromBytes(sourceBytes);
+      // 3. 精准对齐照片方向与物理握持方向（支持 0° / 90° / 180° 倒置 / 270° 四向，与预览 100% 一致）：
+      // - 安卓相机传感器原生为横置，竖屏拍照时 CameraX 会写入 EXIF=6，Skia 解码后 srcImage 为竖图。
+      // - 当手机方向锁定在竖屏 UI 而用户物理横握/倒置手机时，previewTurns 为 1/2/3；
+      //   此时按预览旋转角的逆角 (4 - previewTurns) % 4 将底图转正，再绘制正向水印。
       final srcW = srcImage.width.toDouble();
       final srcH = srcImage.height.toDouble();
       final previewTurns = desiredLandscapeQuarterTurns % 4;
       int applyTurns = 0;
-      if (exif.orientation == 1 && previewTurns != 0) {
+      if (previewTurns != 0) {
         final photoCanvasTurns = (4 - previewTurns) % 4;
         if (photoCanvasTurns == 2) {
-          // 180° 倒置：无论横竖都直接旋转 180° 转正
+          // 180° 倒置：直接旋转 180° 转正
           applyTurns = 2;
         } else if (srcW < srcH) {
-          // 90° / 270° 横握：仅当原图仍为竖图时才旋转为正向横图
+          // 90° / 270° 横握：若解码后仍为竖图（说明未自动横屏落盘），则旋转为正向横图
           applyTurns = photoCanvasTurns;
         }
       }
