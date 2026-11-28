@@ -113,4 +113,36 @@ class QuickPartsDao extends DatabaseAccessor<AppDatabase>
   Future<int> deleteById(String id) {
     return (delete(quickParts)..where((t) => t.id.equals(id))).go();
   }
+
+  /// 使用导入的常用部位列表替换指定项目的快捷词（按列表顺序赋递减 useCount 保持排序）。
+  Future<void> replaceForProject({
+    required String projectId,
+    required List<String> partNames,
+    required String Function() idGenerator,
+  }) async {
+    final cleaned = <String>[];
+    final seen = <String>{};
+    for (final raw in partNames) {
+      final t = raw.trim();
+      if (t.isNotEmpty && seen.add(t)) {
+        cleaned.add(t);
+      }
+    }
+    final now = DateTime.now();
+    await transaction(() async {
+      await (delete(quickParts)..where((t) => t.projectId.equals(projectId)))
+          .go();
+      for (var i = 0; i < cleaned.length; i++) {
+        await into(quickParts).insert(
+          QuickPartsCompanion.insert(
+            id: idGenerator(),
+            projectId: projectId,
+            partName: cleaned[i],
+            useCount: Value(cleaned.length - i),
+            lastUsedAt: now.subtract(Duration(seconds: i)),
+          ),
+        );
+      }
+    });
+  }
 }

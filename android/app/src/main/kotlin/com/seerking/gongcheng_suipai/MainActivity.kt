@@ -1,5 +1,6 @@
 package com.seerking.gongcheng_suipai
 
+import android.app.Activity
 import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
@@ -20,6 +21,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -38,11 +40,15 @@ class MainActivity : FlutterActivity() {
         private const val DEVICE_ORIENTATION_CHANNEL = "com.seerking.gongcheng_suipai/device_orientation"
         private const val GEOCODER_CHANNEL = "com.seerking.gongcheng_suipai/geocoder"
         private const val GALLERY_CHANNEL = "com.seerking.gongcheng_suipai/gallery"
+        private const val CONFIG_TRANSFER_CHANNEL = "com.seerking.gongcheng_suipai/config_transfer"
+        private const val REQ_PICK_CONFIG_FILE = 4091
+        private const val MAX_CONFIG_FILE_BYTES = 5 * 1024 * 1024
     }
 
     private val ioExecutor = Executors.newCachedThreadPool()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var orientationListener: OrientationEventListener? = null
+    private var pendingPickConfigResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -357,6 +363,123 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            CONFIG_TRANSFER_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "shareConfigFile" -> {
+                    val filePath = call.argument<String>("filePath")
+                    val fileName = call.argument<String>("fileName") ?: "gongcheng_config.json"
+                    if (filePath.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "Missing filePath", null)
+                        return@setMethodCallHandler
+                    }
+                    ioExecutor.execute {
+                        try {
+                            val srcFile = File(filePath)
+                            if (!srcFile.exists()) {
+                                mainHandler.post {
+                                    result.error("FILE_NOT_FOUND", "Config file does not exist", null)
+                                }
+                                return@execute
+                            }
+                            val shareDir = File(cacheDir, "shared_configs")
+                            if (!shareDir.exists()) {
+                                shareDir.mkdirs()
+                            }
+                            val safeName = fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                            val targetFile = File(shareDir, safeName)
+                            srcFile.copyTo(targetFile, overwrite = true)
+
+                            val uri = FileProvider.getUriForFile(
+                                this,
+                                "${applicationContext.packageName}.fileprovider",
+                                targetFile
+                            )
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/json"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, safeName)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            val chooser = Intent.createChooser(sendIntent, "分享工程水印配置文件").apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            mainHandler.post {
+                                startActivity(chooser)
+                                result.success(true)
+                            }
+                        } catch (e: Exception) {
+                            mainHandler.post {
+                                result.error("SHARE_FAILED", e.message ?: e.toString(), null)
+                            }
+                        }
+                    }
+                }
+                "pickConfigFile" -> {
+                    if (pendingPickConfigResult != null) {
+                        result.error("BUSY", "File picker is already open", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        pendingPickConfigResult = result
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, REQ_PICK_CONFIG_FILE)
+                    } catch (e: Exception) {
+                        pendingPickConfigResult = null
+                        result.error("PICK_FAILED", e.message ?: e.toString(), null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_PICK_CONFIG_FILE) {
+            val pending = pendingPickConfigResult
+            pendingPickConfigResult = null
+            if (pending == null) return
+            if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                pending.success(null)
+                return
+            }
+            val uri = data.data!!
+            ioExecutor.execute {
+                try {
+                    val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read == -1) break
+                            total += read
+                            if (total > MAX_CONFIG_FILE_BYTES) {
+                                throw IllegalStateException("配置文件过大（超过 5MB），请确认选择了正确的配置文件")
+                            }
+                            out.write(buf, 0, read)
+                        }
+                        out.toByteArray()
+                    } ?: throw IllegalStateException("无法读取所选文件")
+                    val text = String(bytes, Charsets.UTF_8)
+                    mainHandler.post { pending.success(text) }
+                } catch (e: Exception) {
+                    mainHandler.post {
+                        pending.error("READ_FAILED", e.message ?: e.toString(), null)
+                    }
+                }
+            }
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     private fun downloadWithRedirects(

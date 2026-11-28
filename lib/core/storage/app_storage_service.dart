@@ -178,6 +178,28 @@ class AppStorageService {
     return targetPath;
   }
 
+  /// 将导入配置中的自定义 LOGO 字节保存到 `/EngineeringSnapshot/Logos/` 私有目录。
+  Future<String> saveImportedLogoBytes({
+    required List<int> bytes,
+    required String projectId,
+    String fileExt = '.png',
+  }) async {
+    final logosDir = await getLogosDirectory();
+    final lowerExt = fileExt.toLowerCase();
+    final safeExt = (lowerExt == '.png' ||
+            lowerExt == '.jpg' ||
+            lowerExt == '.jpeg' ||
+            lowerExt == '.webp')
+        ? lowerExt
+        : '.png';
+    final fileName =
+        'logo_${_sanitizeSegment(projectId)}_${DateTime.now().millisecondsSinceEpoch}$safeExt';
+    final targetPath = p.join(logosDir.path, fileName);
+    final file = File(targetPath);
+    await file.writeAsBytes(bytes, flush: true);
+    return targetPath;
+  }
+
   /// 安全删除位于应用私有 `/Logos/` 目录内的旧 LOGO 文件。
   Future<void> deleteLogoFileIfExists(String? logoPath) async {
     if (logoPath == null || logoPath.trim().isEmpty) return;
