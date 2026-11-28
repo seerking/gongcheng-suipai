@@ -12,6 +12,8 @@ import '../../core/database/app_database.dart';
 import '../../core/location/location_service.dart';
 import '../../core/watermark/engine/watermark_preview_widget.dart';
 import '../../core/watermark/models/watermark_models.dart';
+import '../photo/photo_archive_page.dart';
+import '../photo/photo_archive_service.dart';
 import '../project/project_service.dart';
 import '../project/watermark_info_page.dart';
 import '../settings/app_settings_service.dart';
@@ -78,7 +80,6 @@ class _CameraPageState extends ConsumerState<CameraPage>
   Timer? _focusRingTimer;
   double _baseZoomOnScaleStart = 1.0;
 
-  String? _selectedTemplateId;
   String? _lastWatermarkedPath;
 
   @override
@@ -237,11 +238,6 @@ class _CameraPageState extends ConsumerState<CameraPage>
 
   Template? _resolveActiveTemplate(List<Template> templates) {
     if (templates.isEmpty) return null;
-    if (_selectedTemplateId != null) {
-      for (final t in templates) {
-        if (t.id == _selectedTemplateId) return t;
-      }
-    }
     for (final t in templates) {
       if (t.isDefault) return t;
     }
@@ -614,35 +610,10 @@ class _CameraPageState extends ConsumerState<CameraPage>
     }
   }
 
-  Future<void> _showTemplatePicker(List<Template> templates, Template? active) {
-    return showModalBottomSheet<void>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: <Widget>[
-            const ListTile(
-              title: Text('选择水印模板'),
-              subtitle: Text('实时预览与拍照成品保持 100% 一致'),
-            ),
-            for (final tpl in templates)
-              ListTile(
-                leading: Icon(
-                  tpl.id == active?.id
-                      ? Icons.radio_button_checked
-                      : Icons.radio_button_off,
-                ),
-                title: Text(tpl.name),
-                subtitle: Text(tpl.isDefault ? '默认模板' : '工程水印模板'),
-                onTap: () {
-                  setState(() {
-                    _selectedTemplateId = tpl.id;
-                  });
-                  Navigator.of(ctx).pop();
-                },
-              ),
-          ],
-        ),
+  Future<void> _openArchivePage() {
+    return Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => const PhotoArchivePage(),
       ),
     );
   }
@@ -653,6 +624,14 @@ class _CameraPageState extends ConsumerState<CameraPage>
     final templates =
         ref.watch(_allTemplatesStreamProvider).asData?.value ?? const <Template>[];
     final activeTemplate = _resolveActiveTemplate(templates);
+    final allPhotos =
+        ref.watch(allPhotosProvider).asData?.value ?? const <Photo>[];
+    final latestThumbPath = _lastWatermarkedPath ??
+        (allPhotos.isNotEmpty
+            ? (allPhotos.first.watermarkedPath.isNotEmpty
+                ? allPhotos.first.watermarkedPath
+                : allPhotos.first.originalPath)
+            : null);
     final quickParts = currentProject == null
         ? const <QuickPart>[]
         : (ref.watch(quickPartsByProjectProvider(currentProject.id)).asData?.value ??
@@ -952,10 +931,10 @@ class _CameraPageState extends ConsumerState<CameraPage>
                     ),
                   ),
 
-                  // 右侧：模板快切 + 最近成品缩略图
+                  // 右侧：相册入口 + 最近成品缩略图
                   InkWell(
                     borderRadius: BorderRadius.circular(12),
-                    onTap: () => _showTemplatePicker(templates, activeTemplate),
+                    onTap: _openArchivePage,
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 8,
@@ -964,12 +943,12 @@ class _CameraPageState extends ConsumerState<CameraPage>
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
-                          if (_lastWatermarkedPath != null &&
-                              File(_lastWatermarkedPath!).existsSync())
+                          if (latestThumbPath != null &&
+                              File(latestThumbPath).existsSync())
                             ClipRRect(
                               borderRadius: BorderRadius.circular(6),
                               child: Image.file(
-                                File(_lastWatermarkedPath!),
+                                File(latestThumbPath),
                                 width: 28,
                                 height: 28,
                                 fit: BoxFit.cover,
@@ -977,16 +956,16 @@ class _CameraPageState extends ConsumerState<CameraPage>
                             )
                           else
                             const Icon(
-                              Icons.layers_outlined,
+                              Icons.photo_library_outlined,
                               color: Colors.white,
                               size: 26,
                             ),
                           const SizedBox(height: 4),
-                          Text(
-                            activeTemplate?.name ?? '模板',
+                          const Text(
+                            '相册',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               color: Colors.white,
                               fontSize: 11,
                             ),
