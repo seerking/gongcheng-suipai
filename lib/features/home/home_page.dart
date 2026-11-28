@@ -4,11 +4,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/update/app_update_service.dart';
 import '../../shared/update_dialog.dart';
 import '../camera/camera_page.dart';
-import '../project/watermark_info_page.dart';
-import '../settings/settings_page.dart';
-import '../template/template_list_page.dart';
 
-/// 应用底部导航主框架：启动后静默检查新版本并在有更新时推送升级弹窗。
+/// 应用主入口：全屏相机页，启动后静默检查新版本并在有更新时推送升级弹窗。
 class HomePage extends ConsumerStatefulWidget {
   const HomePage({super.key});
 
@@ -17,15 +14,7 @@ class HomePage extends ConsumerStatefulWidget {
 }
 
 class _HomePageState extends ConsumerState<HomePage> {
-  int _currentIndex = 0;
   bool _checkedUpdate = false;
-
-  static const List<Widget> _pages = <Widget>[
-    CameraPage(),
-    WatermarkInfoPage(),
-    TemplateListPage(),
-    SettingsPage(),
-  ];
 
   @override
   void initState() {
@@ -51,41 +40,6 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: IndexedStack(
-        index: _currentIndex,
-        children: _pages,
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _currentIndex,
-        onDestinationSelected: (index) {
-          setState(() {
-            _currentIndex = index;
-          });
-        },
-        destinations: const <NavigationDestination>[
-          NavigationDestination(
-            icon: Icon(Icons.camera_alt_outlined),
-            selectedIcon: Icon(Icons.camera_alt),
-            label: '拍照',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.edit_note_outlined),
-            selectedIcon: Icon(Icons.edit_note),
-            label: '水印',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.layers_outlined),
-            selectedIcon: Icon(Icons.layers),
-            label: '模板',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: '设置',
-          ),
-        ],
-      ),
-    );
+    return const CameraPage();
   }
 }

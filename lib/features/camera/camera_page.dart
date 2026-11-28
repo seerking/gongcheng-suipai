@@ -13,11 +13,10 @@ import '../../core/location/location_service.dart';
 import '../../core/location/weather_service.dart';
 import '../../core/watermark/engine/watermark_preview_widget.dart';
 import '../../core/watermark/models/watermark_models.dart';
-import '../photo/photo_archive_page.dart';
-import '../photo/photo_archive_service.dart';
 import '../project/project_service.dart';
 import '../project/watermark_info_page.dart';
 import '../settings/app_settings_service.dart';
+import '../settings/settings_page.dart';
 import 'photo_capture_pipeline.dart';
 
 final _allTemplatesStreamProvider = StreamProvider<List<Template>>((ref) {
@@ -82,8 +81,6 @@ class _CameraPageState extends ConsumerState<CameraPage>
   Offset? _focusRingPosition;
   Timer? _focusRingTimer;
   double _baseZoomOnScaleStart = 1.0;
-
-  String? _lastWatermarkedPath;
 
   @override
   void initState() {
@@ -467,7 +464,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
 
     _saveQueue = _saveQueue.then((_) async {
       try {
-        final result = await pipeline.processPhoto(
+        await pipeline.processPhoto(
           sourceFilePath: sourcePath,
           project: project,
           template: template,
@@ -480,12 +477,6 @@ class _CameraPageState extends ConsumerState<CameraPage>
           desiredLandscapeQuarterTurns: desiredDeviceTurns,
           weather: weatherSnapshot,
         );
-
-        if (mounted) {
-          setState(() {
-            _lastWatermarkedPath = result.watermarkedPath;
-          });
-        }
       } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -586,11 +577,6 @@ class _CameraPageState extends ConsumerState<CameraPage>
                 syncToGallery: autoSync,
               );
       if (!mounted) return;
-      if (results.isNotEmpty) {
-        setState(() {
-          _lastWatermarkedPath = results.last.watermarkedPath;
-        });
-      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('相册补打完成：成功合成 ${results.length} 张水印照片并已归档'),
@@ -653,10 +639,18 @@ class _CameraPageState extends ConsumerState<CameraPage>
     }
   }
 
-  Future<void> _openArchivePage() {
+  Future<void> _openWatermarkSettings() {
     return Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => const PhotoArchivePage(),
+        builder: (_) => const WatermarkInfoPage(),
+      ),
+    );
+  }
+
+  Future<void> _openSettingsPage() {
+    return Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => const SettingsPage(),
       ),
     );
   }
@@ -667,14 +661,6 @@ class _CameraPageState extends ConsumerState<CameraPage>
     final templates =
         ref.watch(_allTemplatesStreamProvider).asData?.value ?? const <Template>[];
     final activeTemplate = _resolveActiveTemplate(templates);
-    final allPhotos =
-        ref.watch(allPhotosProvider).asData?.value ?? const <Photo>[];
-    final latestThumbPath = _lastWatermarkedPath ??
-        (allPhotos.isNotEmpty
-            ? (allPhotos.first.watermarkedPath.isNotEmpty
-                ? allPhotos.first.watermarkedPath
-                : allPhotos.first.originalPath)
-            : null);
     final quickParts = currentProject == null
         ? const <QuickPart>[]
         : (ref.watch(quickPartsByProjectProvider(currentProject.id)).asData?.value ??
@@ -848,6 +834,16 @@ class _CameraPageState extends ConsumerState<CameraPage>
                       if (mounted) setState(() {});
                     },
                   ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: '设置与检查更新',
+                    icon: const Icon(
+                      Icons.settings_outlined,
+                      color: Colors.white70,
+                      size: 20,
+                    ),
+                    onPressed: _openSettingsPage,
+                  ),
                 ],
               ),
             ),
@@ -875,18 +871,6 @@ class _CameraPageState extends ConsumerState<CameraPage>
                           ),
                   ),
 
-                  // 一键焦距快捷切换条（单手单指即可快速切换 0.6x / 1x / 2x / 3x / 5x）
-                  if (_cameraManager.isReady &&
-                      _cameraManager.maxZoom > _cameraManager.minZoom + 0.1)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: _quickBarExpanded ? 148 : 54,
-                      child: Center(
-                        child: _buildZoomPresetBar(),
-                      ),
-                    ),
-
                   // 悬浮可展开「施工部位 / 备注快捷条」
                   Positioned(
                     left: 12,
@@ -898,124 +882,121 @@ class _CameraPageState extends ConsumerState<CameraPage>
               ),
             ),
 
-            // 底部快门与相册补打栏
+            // 底部极简纯黑控制区：焦距胶囊条 + 「相册选图 / 快门 / 水印设置」
             Container(
               color: Colors.black,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  // 左侧：相册补打入口
-                  InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: (_capturing || _importing)
-                        ? null
-                        : () => _onImportFromGalleryPressed(templates),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 6,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          _importing
+                  if (_cameraManager.isReady &&
+                      _cameraManager.maxZoom > _cameraManager.minZoom + 0.1) ...<Widget>[
+                    _buildZoomPresetBar(),
+                    const SizedBox(height: 16),
+                  ],
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: <Widget>[
+                      // 左侧：相册选图胶囊按钮
+                      InkWell(
+                        borderRadius: BorderRadius.circular(28),
+                        onTap: (_capturing || _importing)
+                            ? null
+                            : () => _onImportFromGalleryPressed(templates),
+                        child: Container(
+                          constraints: const BoxConstraints(minWidth: 102),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 13,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.05),
+                            borderRadius: BorderRadius.circular(28),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.22),
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: _importing
                               ? const SizedBox(
-                                  width: 24,
-                                  height: 24,
+                                  width: 18,
+                                  height: 18,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 2,
                                     color: Colors.white,
                                   ),
                                 )
-                              : const Icon(
-                                  Icons.add_photo_alternate_outlined,
-                                  color: Colors.white,
-                                  size: 26,
+                              : const Text(
+                                  '相册选图',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w500,
+                                  ),
                                 ),
-                          const SizedBox(height: 4),
-                          const Text(
-                            '相册补打',
-                            style: TextStyle(color: Colors.white, fontSize: 11),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-
-                  // 中央：防连点快门按钮
-                  GestureDetector(
-                    onTap: (_capturing || _importing)
-                        ? null
-                        : () => _onCapturePressed(templates),
-                    child: Container(
-                      width: 72,
-                      height: 72,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white, width: 4),
-                      ),
-                      padding: const EdgeInsets.all(5),
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: _capturing ? Colors.amber : Colors.white,
                         ),
-                        child: _capturing
-                            ? const Padding(
-                                padding: EdgeInsets.all(14),
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 3,
-                                  color: Colors.black,
-                                ),
-                              )
-                            : const SizedBox.shrink(),
                       ),
-                    ),
-                  ),
 
-                  // 右侧：相册入口 + 最近成品缩略图
-                  InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: _openArchivePage,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 6,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          if (latestThumbPath != null &&
-                              File(latestThumbPath).existsSync())
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(6),
-                              child: Image.file(
-                                File(latestThumbPath),
-                                width: 28,
-                                height: 28,
-                                fit: BoxFit.cover,
-                              ),
-                            )
-                          else
-                            const Icon(
-                              Icons.photo_library_outlined,
-                              color: Colors.white,
-                              size: 26,
+                      // 中央：极速快门按钮
+                      GestureDetector(
+                        onTap: (_capturing || _importing)
+                            ? null
+                            : () => _onCapturePressed(templates),
+                        child: Container(
+                          width: 74,
+                          height: 74,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white, width: 4),
+                          ),
+                          padding: const EdgeInsets.all(5),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: _capturing ? Colors.amber : Colors.white,
                             ),
-                          const SizedBox(height: 4),
-                          const Text(
-                            '相册',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                            child: _capturing
+                                ? const Padding(
+                                    padding: EdgeInsets.all(14),
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 3,
+                                      color: Colors.black,
+                                    ),
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
+                        ),
+                      ),
+
+                      // 右侧：水印设置胶囊按钮
+                      InkWell(
+                        borderRadius: BorderRadius.circular(28),
+                        onTap: _openWatermarkSettings,
+                        child: Container(
+                          constraints: const BoxConstraints(minWidth: 102),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 13,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.05),
+                            borderRadius: BorderRadius.circular(28),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.22),
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Text(
+                            '水印设置',
                             style: TextStyle(
                               color: Colors.white,
-                              fontSize: 11,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w500,
                             ),
                           ),
-                        ],
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 ],
               ),
@@ -1260,48 +1241,50 @@ class _CameraPageState extends ConsumerState<CameraPage>
       }
     }
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Colors.white24),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          for (var i = 0; i < presets.length; i++)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 3),
-              child: GestureDetector(
-                onTap: () async {
-                  await _cameraManager.setZoomLevel(presets[i]);
-                  if (mounted) setState(() {});
-                },
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 140),
-                  width: i == activeIndex ? 38 : 32,
-                  height: i == activeIndex ? 38 : 32,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (var i = 0; i < presets.length; i++)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: GestureDetector(
+              onTap: () async {
+                await _cameraManager.setZoomLevel(presets[i]);
+                if (mounted) setState(() {});
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 13,
+                  vertical: 6,
+                ),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(18),
+                  color: i == activeIndex
+                      ? Colors.white.withValues(alpha: 0.12)
+                      : Colors.white.withValues(alpha: 0.03),
+                  border: Border.all(
                     color: i == activeIndex
-                        ? Colors.amberAccent
-                        : Colors.white.withValues(alpha: 0.16),
+                        ? Colors.white.withValues(alpha: 0.42)
+                        : Colors.white.withValues(alpha: 0.14),
                   ),
-                  child: Text(
-                    _formatZoomLabel(presets[i], i == activeIndex),
-                    style: TextStyle(
-                      color: i == activeIndex ? Colors.black : Colors.white,
-                      fontSize: i == activeIndex ? 12 : 11,
-                      fontWeight: FontWeight.w700,
-                    ),
+                ),
+                child: Text(
+                  _formatZoomLabel(presets[i], i == activeIndex),
+                  style: TextStyle(
+                    color: i == activeIndex
+                        ? Colors.white
+                        : Colors.white.withValues(alpha: 0.52),
+                    fontSize: 13,
+                    fontWeight:
+                        i == activeIndex ? FontWeight.w600 : FontWeight.w400,
                   ),
                 ),
               ),
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 

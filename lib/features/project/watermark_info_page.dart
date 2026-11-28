@@ -9,6 +9,7 @@ import '../../core/location/location_service.dart';
 import '../../core/location/weather_service.dart';
 import '../../core/storage/app_storage_service.dart';
 import '../settings/app_settings_service.dart';
+import '../template/template_editor_page.dart';
 import 'project_service.dart';
 import 'quick_parts_page.dart';
 
@@ -320,6 +321,23 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
     );
   }
 
+  Future<void> _openTemplateLayoutEditor() async {
+    final templates = await ref.read(templatesDaoProvider).getAllTemplates();
+    if (templates.isEmpty || !mounted) return;
+    Template active = templates.first;
+    for (final t in templates) {
+      if (t.isDefault) {
+        active = t;
+        break;
+      }
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => TemplateEditorPage(template: active),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_loaded) {
@@ -335,8 +353,13 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('编辑水印'),
+        title: const Text('水印设置'),
         actions: <Widget>[
+          TextButton.icon(
+            onPressed: _openTemplateLayoutEditor,
+            icon: const Icon(Icons.tune, size: 18),
+            label: const Text('调整布局'),
+          ),
           TextButton(
             onPressed: _saving ? null : _save,
             child: Text(_saving ? '保存中...' : '保存'),
