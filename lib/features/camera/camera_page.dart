@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/camera/camera_controller_manager.dart';
 import '../../core/database/app_database.dart';
 import '../../core/location/location_service.dart';
+import '../../core/location/weather_service.dart';
 import '../../core/watermark/engine/watermark_preview_widget.dart';
 import '../../core/watermark/models/watermark_models.dart';
 import '../photo/photo_archive_page.dart';
@@ -74,6 +75,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
     locationSource: LocationSourceType.failed,
   );
   bool _locating = false;
+  bool _fetchingWeather = false;
+  DateTime? _lastWeatherFetchedAt;
 
   // 触摸对焦提示环与双指变焦状态（严禁在同 GestureDetector 混用 onPanUpdate 与 onScaleUpdate）
   Offset? _focusRingPosition;
@@ -204,6 +207,15 @@ class _CameraPageState extends ConsumerState<CameraPage>
       _locating = false;
     });
 
+    final settings = ref.read(appSettingsProvider);
+    final weatherLat = res.wgs84Lat ??
+        (settings.useCustomCoordinates ? settings.customLat : null);
+    final weatherLng = res.wgs84Lng ??
+        (settings.useCustomCoordinates ? settings.customLng : null);
+    if (weatherLat != null && weatherLng != null) {
+      unawaited(_autoRefreshWeatherIfNeeded(weatherLat, weatherLng));
+    }
+
     if (showFeedbackOnFailure &&
         res.locationSource != LocationSourceType.liveGps &&
         res.locationSource != LocationSourceType.cachedGps) {
@@ -233,6 +245,37 @@ class _CameraPageState extends ConsumerState<CameraPage>
           SnackBar(content: Text('${res.failureReason}，已按降级规则处理')),
         );
       }
+    }
+  }
+
+  Future<void> _autoRefreshWeatherIfNeeded(double lat, double lng) async {
+    final settings = ref.read(appSettingsProvider);
+    if (!settings.showWeather || _fetchingWeather) return;
+    final now = DateTime.now();
+    final hasRecent = _lastWeatherFetchedAt != null &&
+        now.difference(_lastWeatherFetchedAt!) < const Duration(minutes: 30);
+    if (hasRecent && settings.weatherText.trim().isNotEmpty) return;
+
+    _fetchingWeather = true;
+    try {
+      final weather = await ref.read(weatherServiceProvider).fetchWeatherText(
+            lat: lat,
+            lng: lng,
+          );
+      if (!mounted) return;
+      if (weather != null && weather.isNotEmpty) {
+        _lastWeatherFetchedAt = DateTime.now();
+        final latest = ref.read(appSettingsProvider);
+        if (latest.weatherText != weather) {
+          await ref.read(appSettingsProvider.notifier).updateSettings(
+                latest.copyWith(weatherText: weather),
+              );
+        }
+      }
+    } catch (_) {
+      // 网络离线时静默保留上次缓存天气，不影响拍照
+    } finally {
+      _fetchingWeather = false;
     }
   }
 

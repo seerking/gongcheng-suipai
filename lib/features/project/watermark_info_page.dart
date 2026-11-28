@@ -54,23 +54,12 @@ class WatermarkInfoPage extends ConsumerStatefulWidget {
 class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _addressController = TextEditingController();
-  final TextEditingController _weatherController = TextEditingController();
   final TextEditingController _latController = TextEditingController();
   final TextEditingController _lngController = TextEditingController();
   final TextEditingController _clientController = TextEditingController();
   final TextEditingController _contractorController = TextEditingController();
   final TextEditingController _supervisorController = TextEditingController();
   final TextEditingController _managerController = TextEditingController();
-
-  static const List<String> _weatherPresets = <String>[
-    '晴',
-    '多云',
-    '阴',
-    '小雨',
-    '大雨',
-    '雪',
-    '大风',
-  ];
 
   Project? _activeProject;
   String? _logoPath;
@@ -80,7 +69,6 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
   bool _useCustomCoords = false;
   bool _loaded = false;
   bool _saving = false;
-  bool _fetchingWeather = false;
   bool _fetchingGps = false;
 
   @override
@@ -93,7 +81,6 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
   void dispose() {
     _nameController.dispose();
     _addressController.dispose();
-    _weatherController.dispose();
     _latController.dispose();
     _lngController.dispose();
     _clientController.dispose();
@@ -126,7 +113,6 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       _managerController.text = current?.manager ?? '';
       _logoPath = current?.logoPath;
       _showWeather = settings.showWeather;
-      _weatherController.text = settings.weatherText;
       _showCoordinates = settings.showCoordinates;
       _useCustomCoords = settings.useCustomCoordinates;
       if (settings.customLat != null) {
@@ -213,46 +199,30 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
     }
   }
 
-  Future<void> _autoFetchWeather() async {
-    if (_fetchingWeather) return;
-    setState(() => _fetchingWeather = true);
+  Future<void> _silentFetchWeather() async {
     try {
       double? lat = double.tryParse(_latController.text.trim());
       double? lng = double.tryParse(_lngController.text.trim());
       if (lat == null || lng == null) {
         final loc = await ref.read(locationServiceProvider).resolveLocation(
-              requestPermissionIfNeeded: true,
+              requestPermissionIfNeeded: false,
             );
         lat = loc.wgs84Lat;
         lng = loc.wgs84Lng;
       }
-      if (lat == null || lng == null) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('未获取到经纬度，无法自动查询天气，请直接点选下方天气标签')),
-        );
-        return;
-      }
+      if (lat == null || lng == null) return;
 
       final weather = await ref.read(weatherServiceProvider).fetchWeatherText(
             lat: lat,
             lng: lng,
           );
-      if (!mounted) return;
-      if (weather != null && weather.isNotEmpty) {
-        setState(() {
-          _weatherController.text = weather;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已获取当天天气：$weather')),
-        );
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('当前网络无法获取天气，可直接点选或手动输入')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _fetchingWeather = false);
+      if (!mounted || weather == null || weather.isEmpty) return;
+      final latest = ref.read(appSettingsProvider);
+      await ref.read(appSettingsProvider.notifier).updateSettings(
+            latest.copyWith(weatherText: weather),
+          );
+    } catch (_) {
+      // 网络离线时静默保留上次缓存天气
     }
   }
 
@@ -310,7 +280,6 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       await ref.read(appSettingsProvider.notifier).updateSettings(
             curSettings.copyWith(
               showWeather: _showWeather,
-              weatherText: _weatherController.text.trim(),
               showCoordinates: _showCoordinates,
               useCustomCoordinates: _useCustomCoords,
               customLat: parsedLat,
@@ -502,65 +471,28 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
           ),
           const SizedBox(height: 12),
 
-          // 2. 当天天气配置卡片
+          // 2. 当天天气显示开关（自动根据定位获取）
           Card(
             child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('在水印中显示当天天气'),
-                    subtitle: const Text('关闭后水印将完全隐藏天气行'),
-                    value: _showWeather,
-                    onChanged: (v) {
-                      setState(() => _showWeather = v);
-                    },
-                  ),
-                  if (_showWeather) ...<Widget>[
-                    const Divider(height: 12),
-                    Row(
-                      children: <Widget>[
-                        Text(
-                          '天气内容',
-                          style: Theme.of(context).textTheme.titleSmall,
-                        ),
-                        const Spacer(),
-                        TextButton.icon(
-                          onPressed:
-                              _fetchingWeather ? null : _autoFetchWeather,
-                          icon: const Icon(Icons.wb_sunny_outlined, size: 16),
-                          label: Text(_fetchingWeather ? '获取中...' : '自动获取天气'),
-                        ),
-                      ],
-                    ),
-                    TextField(
-                      controller: _weatherController,
-                      decoration: const InputDecoration(
-                        hintText: '例如：晴 18℃',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: <Widget>[
-                        for (final w in _weatherPresets)
-                          ActionChip(
-                            label: Text(w),
-                            onPressed: () {
-                              setState(() {
-                                _weatherController.text = w;
-                              });
-                            },
-                          ),
-                      ],
-                    ),
-                  ],
-                ],
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('在水印中显示当天天气'),
+                subtitle: Text(
+                  _showWeather
+                      ? (ref.watch(appSettingsProvider).weatherText.trim().isNotEmpty
+                          ? '已自动获取：${ref.watch(appSettingsProvider).weatherText.trim()}'
+                          : '将根据当前定位自动获取当天天气')
+                      : '关闭后水印将完全隐藏天气行',
+                ),
+                value: _showWeather,
+                onChanged: (v) {
+                  setState(() => _showWeather = v);
+                  if (v &&
+                      ref.read(appSettingsProvider).weatherText.trim().isEmpty) {
+                    _silentFetchWeather();
+                  }
+                },
               ),
             ),
           ),
