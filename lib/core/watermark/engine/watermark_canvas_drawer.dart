@@ -102,6 +102,7 @@ class WatermarkCanvasDrawer {
         lineHeight: style.lineSpacing,
         shadows: shadows,
         maxWidth: headerTextWidth,
+        textAlign: ui.TextAlign.center,
       );
 
       final textHeight = headerParagraph.height;
@@ -308,10 +309,11 @@ class WatermarkCanvasDrawer {
     required double lineHeight,
     required List<ui.Shadow>? shadows,
     required double maxWidth,
+    ui.TextAlign textAlign = ui.TextAlign.left,
   }) {
     final builder = ui.ParagraphBuilder(
       ui.ParagraphStyle(
-        textAlign: ui.TextAlign.left,
+        textAlign: textAlign,
         fontSize: fontSize,
         fontWeight: fontWeight,
         height: lineHeight,
