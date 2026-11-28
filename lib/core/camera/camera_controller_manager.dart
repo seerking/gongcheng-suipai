@@ -157,6 +157,18 @@ class CameraControllerManager {
     }
   }
 
+  /// 计算相机初始化时的默认变焦倍率：优先使用主摄 `1.0x`（并钳制到设备支持的 `[minZoom, maxZoom]`），
+  /// 避免超广角机型（`minZoom = 0.5 / 0.6`）启动时 UI 误显示为 `0.6x`。
+  static double resolveInitialZoom({
+    required double minZoom,
+    required double maxZoom,
+  }) {
+    final safeMin = minZoom.isFinite && minZoom > 0 ? minZoom : 1.0;
+    final safeMax =
+        maxZoom.isFinite && maxZoom >= safeMin ? maxZoom : safeMin;
+    return 1.0.clamp(safeMin, safeMax);
+  }
+
   Future<void> _createAndInitController(CameraDescription camera) async {
     final old = _controller;
     _controller = null;
@@ -185,7 +197,14 @@ class CameraControllerManager {
     try {
       _minZoom = await next.getMinZoomLevel();
       _maxZoom = await next.getMaxZoomLevel();
-      _currentZoom = _minZoom;
+      final initialZoom = resolveInitialZoom(
+        minZoom: _minZoom,
+        maxZoom: _maxZoom,
+      );
+      _currentZoom = initialZoom;
+      try {
+        await next.setZoomLevel(initialZoom);
+      } catch (_) {}
     } catch (_) {
       _minZoom = 1.0;
       _maxZoom = 1.0;

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:gongcheng_suipai/core/camera/camera_controller_manager.dart';
 import 'package:gongcheng_suipai/core/camera/exif_helper.dart';
 import 'package:gongcheng_suipai/core/database/app_database.dart';
 import 'package:gongcheng_suipai/core/location/geocoding_service.dart';
@@ -205,5 +206,25 @@ void main() {
     expect(meta.orientation, 1);
     expect(meta.shootTime, isNull);
     expect(meta.wgs84Lat, isNull);
+  });
+
+  test('CameraControllerManager.resolveInitialZoom defaults to 1.0x on ultra-wide devices',
+      () {
+    expect(
+      CameraControllerManager.resolveInitialZoom(minZoom: 0.6, maxZoom: 10.0),
+      1.0,
+    );
+    expect(
+      CameraControllerManager.resolveInitialZoom(minZoom: 0.5, maxZoom: 8.0),
+      1.0,
+    );
+    expect(
+      CameraControllerManager.resolveInitialZoom(minZoom: 1.0, maxZoom: 6.0),
+      1.0,
+    );
+    expect(
+      CameraControllerManager.resolveInitialZoom(minZoom: 1.5, maxZoom: 5.0),
+      1.5,
+    );
   });
 }
