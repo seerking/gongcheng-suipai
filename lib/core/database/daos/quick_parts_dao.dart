@@ -74,6 +74,23 @@ class QuickPartsDao extends DatabaseAccessor<AppDatabase>
     });
   }
 
+  /// 重命名常用施工部位。
+  Future<bool> renameById({
+    required String id,
+    required String newPartName,
+  }) async {
+    final normalized = newPartName.trim();
+    if (normalized.isEmpty) return false;
+    final count = await (update(quickParts)..where((t) => t.id.equals(id)))
+        .write(
+      QuickPartsCompanion(
+        partName: Value(normalized),
+        lastUsedAt: Value(DateTime.now()),
+      ),
+    );
+    return count > 0;
+  }
+
   Future<int> deleteById(String id) {
     return (delete(quickParts)..where((t) => t.id.equals(id))).go();
   }

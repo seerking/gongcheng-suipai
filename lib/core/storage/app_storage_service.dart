@@ -144,6 +144,42 @@ class AppStorageService {
     return p.join(dir.path, '${_sanitizeSegment(photoId)}_wm.jpg');
   }
 
+  /// 将用户从系统相册选择的 LOGO 拷贝到 `/EngineeringSnapshot/Logos/` 私有目录，避免原相册删除后失效。
+  Future<String> copyLogoToPrivateDir({
+    required String sourcePath,
+    required String projectId,
+  }) async {
+    final sourceFile = File(sourcePath);
+    if (!await sourceFile.exists()) {
+      throw FileSystemException('LOGO 源文件不存在', sourcePath);
+    }
+    final logosDir = await getLogosDirectory();
+    final ext = p.extension(sourcePath).toLowerCase();
+    final safeExt = (ext == '.png' || ext == '.jpg' || ext == '.jpeg' || ext == '.webp')
+        ? ext
+        : '.png';
+    final fileName =
+        'logo_${_sanitizeSegment(projectId)}_${DateTime.now().millisecondsSinceEpoch}$safeExt';
+    final targetPath = p.join(logosDir.path, fileName);
+    await sourceFile.copy(targetPath);
+    return targetPath;
+  }
+
+  /// 安全删除位于应用私有 `/Logos/` 目录内的旧 LOGO 文件。
+  Future<void> deleteLogoFileIfExists(String? logoPath) async {
+    if (logoPath == null || logoPath.trim().isEmpty) return;
+    final logosDir = await getLogosDirectory();
+    final normalizedLogos = p.normalize(logosDir.path);
+    final normalizedTarget = p.normalize(logoPath);
+    if (!p.isWithin(normalizedLogos, normalizedTarget)) {
+      return;
+    }
+    final file = File(normalizedTarget);
+    if (await file.exists()) {
+      await file.delete();
+    }
+  }
+
   /// 删除指定项目下的本地照片目录（仅在用户二次确认后调用）。
   Future<void> deleteProjectFiles(String projectId) async {
     final projectsRoot = await getProjectsRootDirectory();
