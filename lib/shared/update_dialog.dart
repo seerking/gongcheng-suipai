@@ -71,7 +71,7 @@ class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog> {
         setState(() {
           _downloading = false;
           _needsInstallPermission = true;
-          _statusError = '安装包已下载完成，请先在系统设置中允许「工程随拍」安装未知应用，然后再次点击立即更新。';
+          _statusError = '安装包已下载完成，请先在系统设置中允许「工程记录」安装未知应用，然后再次点击立即更新。';
         });
         return;
       }

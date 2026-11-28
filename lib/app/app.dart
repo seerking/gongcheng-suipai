@@ -11,7 +11,7 @@ class EngineeringSnapshotApp extends StatelessWidget {
     const primaryBlue = Color(0xFF1565C0);
 
     return MaterialApp(
-      title: '工程随拍',
+      title: '工程记录',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,

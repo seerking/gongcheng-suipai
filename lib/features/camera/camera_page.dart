@@ -160,7 +160,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
       if (!mounted) return;
       setState(() {
         _cameraInitializing = false;
-        _cameraError = '无法启动相机：$e\n请确认已授予「工程随拍」相机权限。';
+        _cameraError = '无法启动相机：$e\n请确认已授予「工程记录」相机权限。';
       });
     }
   }

@@ -3,9 +3,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/update/app_update_service.dart';
 import '../../shared/update_dialog.dart';
-import 'app_settings_service.dart';
 
-/// 精简版系统设置页：仅保留导出命名规范与应用版本在线升级。
+/// 极简设置页：仅保留应用版本在线升级与关于信息。
 class SettingsPage extends ConsumerStatefulWidget {
   const SettingsPage({super.key});
 
@@ -14,8 +13,6 @@ class SettingsPage extends ConsumerStatefulWidget {
 }
 
 class _SettingsPageState extends ConsumerState<SettingsPage> {
-  final TextEditingController _patternController = TextEditingController();
-
   String _currentVersion = '...';
   bool _checkingUpdate = false;
   String? _updateHint;
@@ -24,13 +21,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   void initState() {
     super.initState();
     _loadVersion();
-    _patternController.text = ref.read(appSettingsProvider).exportNamingPattern;
-  }
-
-  @override
-  void dispose() {
-    _patternController.dispose();
-    super.dispose();
   }
 
   Future<void> _loadVersion() async {
@@ -72,24 +62,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     }
   }
 
-  Future<void> _saveExportPattern() async {
-    final current = ref.read(appSettingsProvider);
-    final nextPattern = _patternController.text.trim().isEmpty
-        ? '{date}_{project}_{part}_{seq}'
-        : _patternController.text.trim();
-    await ref.read(appSettingsProvider.notifier).updateSettings(
-          current.copyWith(exportNamingPattern: nextPattern),
-        );
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('导出命名规则已保存')),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('设置')),
+      appBar: AppBar(title: const Text('设置与更新')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: <Widget>[
@@ -107,43 +83,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ),
           ),
           const SizedBox(height: 12),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    '批量导出文件命名规则',
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _patternController,
-                    decoration: const InputDecoration(
-                      helperText: '支持占位符：{date} {project} {part} {seq}',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: FilledButton.tonal(
-                      onPressed: _saveExportPattern,
-                      child: const Text('保存命名规则'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
           const Card(
             child: ListTile(
               leading: Icon(Icons.verified_outlined),
-              title: Text('工程随拍'),
-              subtitle: Text('离线优先工程现场水印相机 · 拍照成品自动保存至系统相册'),
+              title: Text('工程记录'),
+              subtitle: Text('离线优先工程现场水印相机 · 拍照成品自动保存至系统「相机」相册'),
             ),
           ),
         ],

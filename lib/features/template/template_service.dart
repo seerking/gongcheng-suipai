@@ -2,10 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart' show Value;
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
-import 'package:share_plus/share_plus.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/database/app_database.dart';
@@ -179,18 +177,6 @@ class TemplateService {
     return outFile;
   }
 
-  /// 导出并拉起系统分享。
-  Future<File> exportAndShareTemplate(Template target) async {
-    final file = await exportTemplateToFile(target);
-    await SharePlus.instance.share(
-      ShareParams(
-        files: <XFile>[XFile(file.path)],
-        text: '工程随拍水印模板：${target.name}',
-      ),
-    );
-    return file;
-  }
-
   /// 校验并导入模板 JSON 字符串（校验 schemaVersion，对缺失字段做安全缺省兼容）。
   Future<String> importTemplateFromJsonString(
     String rawJson, {
@@ -254,24 +240,6 @@ class TemplateService {
       ),
     );
     return newId;
-  }
-
-  /// 通过系统文件选择器选取本地 `.json` 模板文件并导入。
-  Future<String?> pickAndImportTemplateJson() async {
-    final picked = await FilePicker.pickFile(
-      type: FileType.custom,
-      allowedExtensions: const <String>['json'],
-    );
-    if (picked == null) {
-      return null;
-    }
-    final path = picked.path;
-    if (path == null || path.isEmpty) {
-      return null;
-    }
-    final raw = await File(path).readAsString();
-    final baseName = p.basenameWithoutExtension(path);
-    return importTemplateFromJsonString(raw, fallbackName: baseName);
   }
 }
 

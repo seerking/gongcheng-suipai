@@ -30,7 +30,7 @@
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
     <application
-        android:label="工程随拍"
+        android:label="工程记录"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <provider

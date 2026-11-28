@@ -98,7 +98,7 @@ class LocationService {
           if (permission == LocationPermission.denied ||
               permission == LocationPermission.deniedForever) {
             permissionDenied = true;
-            failureReason = '未授予「工程随拍」定位权限';
+            failureReason = '未授予「工程记录」定位权限';
           } else {
             position = await _fetchAndroidFriendlyPosition();
             if (position == null) {
