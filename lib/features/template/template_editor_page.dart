@@ -1,0 +1,818 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/database/app_database.dart';
+import '../../core/watermark/engine/watermark_preview_widget.dart';
+import '../../core/watermark/models/watermark_models.dart';
+import '../project/project_service.dart';
+import 'template_service.dart';
+
+/// V1.0 务实版水印模板配置编辑页（严格遵守红线 1、2、3）：
+/// - 顶部切换「竖屏布局 / 横屏布局」，两套布局独立保存。
+/// - 中间实时画布使用 `WatermarkPreviewWidget` + 单个 `GestureDetector`（仅 `onScale*`，绝不混用 `onPanUpdate`）。
+/// - 底部 4 个 Tab：位置（九宫格 + 缩放 + 1% 方向微调）、字段、样式、LOGO。
+/// - 最多 30 步撤销 / 重做与恢复默认。
+class TemplateEditorPage extends ConsumerStatefulWidget {
+  const TemplateEditorPage({
+    super.key,
+    required this.template,
+  });
+
+  final Template template;
+
+  @override
+  ConsumerState<TemplateEditorPage> createState() => _TemplateEditorPageState();
+}
+
+class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabController;
+  late final TemplateHistoryStack _history;
+  late WatermarkTemplateConfig _workingConfig;
+
+  bool _isLandscape = false;
+  bool _saving = false;
+
+  // 手势拖动/双指缩放临时基准值（在 onScaleEnd 统一压入撤销栈）
+  WatermarkLayout? _layoutAtGestureStart;
+
+  static const List<String> _bgColorPresets = <String>[
+    '#99000000',
+    '#B3102030',
+    '#801A237E',
+    '#99004D40',
+    '#00000000',
+  ];
+
+  static const List<String> _headerColorPresets = <String>[
+    '#E61565C0',
+    '#F20D47A1',
+    '#E600695C',
+    '#E6BF360C',
+    '#E637474F',
+    '#00000000',
+  ];
+
+  static const List<String> _textColorPresets = <String>[
+    '#FFFFFFFF',
+    '#FFFFF59D',
+    '#FFE0F7FA',
+    '#FF212121',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController = TabController(length: 4, vsync: this);
+    final initial =
+        WatermarkTemplateConfig.fromJsonString(widget.template.configJson);
+    _history = TemplateHistoryStack(initial, maxSteps: 30);
+    _workingConfig = initial;
+  }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    super.dispose();
+  }
+
+  WatermarkLayout get _activeLayout =>
+      _workingConfig.layoutForOrientation(isLandscape: _isLandscape);
+
+  void _commitConfig(WatermarkTemplateConfig next) {
+    setState(() {
+      _history.push(next);
+      _workingConfig = _history.current;
+    });
+  }
+
+  void _updateLiveConfigWithoutHistory(WatermarkTemplateConfig next) {
+    setState(() {
+      _workingConfig = next;
+    });
+  }
+
+  WatermarkTemplateConfig _replaceActiveLayout(
+    WatermarkTemplateConfig source,
+    WatermarkLayout nextLayout,
+  ) {
+    return _isLandscape
+        ? source.copyWith(landscapeLayout: nextLayout)
+        : source.copyWith(portraitLayout: nextLayout);
+  }
+
+  void _applyNineGridAnchor(WatermarkAnchor anchor) {
+    final x = switch (anchor) {
+      WatermarkAnchor.topLeft ||
+      WatermarkAnchor.centerLeft ||
+      WatermarkAnchor.bottomLeft =>
+        0.02,
+      WatermarkAnchor.topCenter ||
+      WatermarkAnchor.center ||
+      WatermarkAnchor.bottomCenter =>
+        0.5,
+      WatermarkAnchor.topRight ||
+      WatermarkAnchor.centerRight ||
+      WatermarkAnchor.bottomRight =>
+        0.98,
+    };
+    final y = switch (anchor) {
+      WatermarkAnchor.topLeft ||
+      WatermarkAnchor.topCenter ||
+      WatermarkAnchor.topRight =>
+        0.03,
+      WatermarkAnchor.centerLeft ||
+      WatermarkAnchor.center ||
+      WatermarkAnchor.centerRight =>
+        0.38,
+      WatermarkAnchor.bottomLeft ||
+      WatermarkAnchor.bottomCenter ||
+      WatermarkAnchor.bottomRight =>
+        0.96,
+    };
+
+    final nextLayout = _activeLayout.copyWith(anchor: anchor, x: x, y: y);
+    _commitConfig(_replaceActiveLayout(_workingConfig, nextLayout));
+  }
+
+  void _nudgePosition(double dx, double dy) {
+    final nextLayout = _activeLayout.copyWith(
+      x: (_activeLayout.x + dx).clamp(0.0, 1.0),
+      y: (_activeLayout.y + dy).clamp(0.0, 1.0),
+    );
+    _commitConfig(_replaceActiveLayout(_workingConfig, nextLayout));
+  }
+
+  void _undo() {
+    if (!_history.canUndo) return;
+    setState(() {
+      _workingConfig = _history.undo();
+    });
+  }
+
+  void _redo() {
+    if (!_history.canRedo) return;
+    setState(() {
+      _workingConfig = _history.redo();
+    });
+  }
+
+  void _resetToFactoryDefault() {
+    final factoryConfig = ref
+        .read(templateServiceProvider)
+        .getFactoryDefaultConfig(widget.template);
+    _commitConfig(factoryConfig);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已恢复默认配置（点击右上角保存后生效）')),
+    );
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await ref
+          .read(templateServiceProvider)
+          .saveConfig(widget.template, _workingConfig);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('模板配置已保存')),
+      );
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('保存失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  WatermarkRenderContext _buildPreviewContext() {
+    final currentProject = ref.watch(currentProjectProvider).asData?.value;
+    return WatermarkRenderContext(
+      projectName: currentProject?.name ?? '市中心医院综合住院楼新建工程',
+      partName: '3#楼地上五层核心筒剪力墙',
+      remark: '模板配置实时预览',
+      shootTime: DateTime.now(),
+      address: (currentProject?.address.isNotEmpty ?? false)
+          ? currentProject!.address
+          : '北京市朝阳区建国路88号施工现场',
+      wgs84Lat: 39.908722,
+      wgs84Lng: 116.468214,
+      locationSource: 'live_gps',
+      clientUnit: (currentProject?.clientUnit.isNotEmpty ?? false)
+          ? currentProject!.clientUnit
+          : '市卫生健康建设发展中心',
+      contractorUnit: (currentProject?.contractorUnit.isNotEmpty ?? false)
+          ? currentProject!.contractorUnit
+          : '中建一局集团建设发展有限公司',
+      supervisorUnit: (currentProject?.supervisorUnit.isNotEmpty ?? false)
+          ? currentProject!.supervisorUnit
+          : '中咨工程管理咨询有限公司',
+      manager: (currentProject?.manager.isNotEmpty ?? false)
+          ? currentProject!.manager
+          : '李明',
+      logoPath: currentProject?.logoPath,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final previewContext = _buildPreviewContext();
+    final aspectRatio = _isLandscape ? 4.0 / 3.0 : 3.0 / 4.0;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.template.name),
+        actions: <Widget>[
+          IconButton(
+            tooltip: '撤销',
+            icon: const Icon(Icons.undo),
+            onPressed: _history.canUndo ? _undo : null,
+          ),
+          IconButton(
+            tooltip: '重做',
+            icon: const Icon(Icons.redo),
+            onPressed: _history.canRedo ? _redo : null,
+          ),
+          IconButton(
+            tooltip: '恢复默认',
+            icon: const Icon(Icons.restart_alt),
+            onPressed: _resetToFactoryDefault,
+          ),
+          TextButton(
+            onPressed: _saving ? null : _save,
+            child: Text(_saving ? '保存中' : '保存'),
+          ),
+        ],
+      ),
+      body: Column(
+        children: <Widget>[
+          // 顶部横/竖屏布局切换条
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: SegmentedButton<bool>(
+                    segments: const <ButtonSegment<bool>>[
+                      ButtonSegment<bool>(
+                        value: false,
+                        icon: Icon(Icons.stay_current_portrait, size: 18),
+                        label: Text('竖屏布局'),
+                      ),
+                      ButtonSegment<bool>(
+                        value: true,
+                        icon: Icon(Icons.stay_current_landscape, size: 18),
+                        label: Text('横屏布局'),
+                      ),
+                    ],
+                    selected: <bool>{_isLandscape},
+                    onSelectionChanged: (set) {
+                      setState(() {
+                        _isLandscape = set.first;
+                      });
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // 中间实时预览画布（单 GestureDetector 仅用 onScale*，严禁 onPanUpdate，遵守红线 3）
+          Expanded(
+            flex: 5,
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: AspectRatio(
+                  aspectRatio: aspectRatio,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      return ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onScaleStart: (_) {
+                            _layoutAtGestureStart = _activeLayout;
+                          },
+                          onScaleUpdate: (details) {
+                            final start = _layoutAtGestureStart;
+                            if (start == null) return;
+                            final cur = _activeLayout;
+
+                            // 红线 3：单指拖拽平移，双指缩放，全部执行 [0.0, 1.0] 边界钳制
+                            if (details.pointerCount == 1 ||
+                                details.scale == 1.0) {
+                              final dxNorm = details.focalPointDelta.dx /
+                                  constraints.maxWidth;
+                              final dyNorm = details.focalPointDelta.dy /
+                                  constraints.maxHeight;
+                              final nextLayout = cur.copyWith(
+                                anchor: WatermarkAnchor.topLeft,
+                                x: (cur.x + dxNorm).clamp(0.0, 1.0),
+                                y: (cur.y + dyNorm).clamp(0.0, 1.0),
+                              );
+                              _updateLiveConfigWithoutHistory(
+                                _replaceActiveLayout(
+                                    _workingConfig, nextLayout),
+                              );
+                            } else {
+                              final nextScale =
+                                  (start.scale * details.scale).clamp(0.5, 1.8);
+                              final nextLayout = cur.copyWith(scale: nextScale);
+                              _updateLiveConfigWithoutHistory(
+                                _replaceActiveLayout(
+                                    _workingConfig, nextLayout),
+                              );
+                            }
+                          },
+                          onScaleEnd: (_) {
+                            _layoutAtGestureStart = null;
+                            _commitConfig(_workingConfig);
+                          },
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: <Widget>[
+                              const DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                    colors: <Color>[
+                                      Color(0xFF1B3554),
+                                      Color(0xFF2D5986),
+                                      Color(0xFF3E7899),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              WatermarkPreviewWidget(
+                                config: _workingConfig,
+                                renderContext: previewContext,
+                              ),
+                              Positioned(
+                                top: 6,
+                                right: 8,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black54,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: const Text(
+                                    '单指拖动 · 双指缩放',
+                                    style: TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 8),
+
+          // 底部 4-Tab 配置面板
+          TabBar(
+            controller: _tabController,
+            tabs: const <Tab>[
+              Tab(text: '位置'),
+              Tab(text: '字段'),
+              Tab(text: '样式'),
+              Tab(text: 'LOGO'),
+            ],
+          ),
+          Expanded(
+            flex: 5,
+            child: TabBarView(
+              controller: _tabController,
+              children: <Widget>[
+                _buildPositionTab(),
+                _buildFieldsTab(),
+                _buildStyleTab(),
+                _buildLogoTab(),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPositionTab() {
+    final layout = _activeLayout;
+    const grid = <List<(String, WatermarkAnchor)>>[
+      <(String, WatermarkAnchor)>[
+        ('左上', WatermarkAnchor.topLeft),
+        ('中上', WatermarkAnchor.topCenter),
+        ('右上', WatermarkAnchor.topRight),
+      ],
+      <(String, WatermarkAnchor)>[
+        ('左中', WatermarkAnchor.centerLeft),
+        ('居中', WatermarkAnchor.center),
+        ('右中', WatermarkAnchor.centerRight),
+      ],
+      <(String, WatermarkAnchor)>[
+        ('左下', WatermarkAnchor.bottomLeft),
+        ('中下', WatermarkAnchor.bottomCenter),
+        ('右下', WatermarkAnchor.bottomRight),
+      ],
+    ];
+
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: <Widget>[
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            // 九宫格停靠
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text('九宫格一键停靠', style: Theme.of(context).textTheme.titleSmall),
+                  const SizedBox(height: 6),
+                  for (final row in grid)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Row(
+                        children: <Widget>[
+                          for (final item in row)
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.only(right: 4),
+                                child: OutlinedButton(
+                                  style: OutlinedButton.styleFrom(
+                                    padding:
+                                        const EdgeInsets.symmetric(vertical: 6),
+                                    backgroundColor: layout.anchor == item.$2
+                                        ? Theme.of(context)
+                                            .colorScheme
+                                            .primaryContainer
+                                        : null,
+                                  ),
+                                  onPressed: () =>
+                                      _applyNineGridAnchor(item.$2),
+                                  child: Text(
+                                    item.$1,
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            // 1% 微调方向键
+            Column(
+              children: <Widget>[
+                Text('1% 方向微调', style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 6),
+                IconButton.filledTonal(
+                  onPressed: () => _nudgePosition(0, -0.01),
+                  icon: const Icon(Icons.keyboard_arrow_up),
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    IconButton.filledTonal(
+                      onPressed: () => _nudgePosition(-0.01, 0),
+                      icon: const Icon(Icons.keyboard_arrow_left),
+                    ),
+                    const SizedBox(width: 16),
+                    IconButton.filledTonal(
+                      onPressed: () => _nudgePosition(0.01, 0),
+                      icon: const Icon(Icons.keyboard_arrow_right),
+                    ),
+                  ],
+                ),
+                IconButton.filledTonal(
+                  onPressed: () => _nudgePosition(0, 0.01),
+                  icon: const Icon(Icons.keyboard_arrow_down),
+                ),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text('整体缩放：${(layout.scale * 100).round()}%'),
+        Slider(
+          value: layout.scale.clamp(0.5, 1.8),
+          min: 0.5,
+          max: 1.8,
+          onChanged: (v) => _updateLiveConfigWithoutHistory(
+            _replaceActiveLayout(_workingConfig, layout.copyWith(scale: v)),
+          ),
+          onChangeEnd: (_) => _commitConfig(_workingConfig),
+        ),
+        Text('最大宽度占比：${(layout.maxWidth * 100).round()}%'),
+        Slider(
+          value: layout.maxWidth.clamp(0.35, 0.96),
+          min: 0.35,
+          max: 0.96,
+          onChanged: (v) => _updateLiveConfigWithoutHistory(
+            _replaceActiveLayout(_workingConfig, layout.copyWith(maxWidth: v)),
+          ),
+          onChangeEnd: (_) => _commitConfig(_workingConfig),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFieldsTab() {
+    final fields = _workingConfig.fields;
+    return ListView.separated(
+      padding: const EdgeInsets.all(12),
+      itemCount: fields.length,
+      separatorBuilder: (_, _) => const Divider(height: 1),
+      itemBuilder: (context, index) {
+        final field = fields[index];
+        return ListTile(
+          dense: true,
+          leading: Switch(
+            value: field.visible,
+            onChanged: (val) {
+              final next = List<WatermarkField>.from(fields);
+              next[index] = field.copyWith(visible: val);
+              _commitConfig(_workingConfig.copyWith(fields: next));
+            },
+          ),
+          title: Text(field.label.isEmpty ? field.fieldKey : field.label),
+          subtitle: Text(
+            field.isHeader ? '标题栏字段 (${field.fieldKey})' : field.fieldKey,
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              IconButton(
+                tooltip: '编辑标签前缀',
+                icon: const Icon(Icons.edit_outlined, size: 18),
+                onPressed: () => _editFieldLabel(index, field),
+              ),
+              IconButton(
+                tooltip: '上移',
+                icon: const Icon(Icons.arrow_upward, size: 18),
+                onPressed: index == 0 ? null : () => _moveField(index, -1),
+              ),
+              IconButton(
+                tooltip: '下移',
+                icon: const Icon(Icons.arrow_downward, size: 18),
+                onPressed: index == fields.length - 1
+                    ? null
+                    : () => _moveField(index, 1),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _moveField(int index, int delta) {
+    final next = List<WatermarkField>.from(_workingConfig.fields);
+    final item = next.removeAt(index);
+    next.insert(index + delta, item);
+    _commitConfig(_workingConfig.copyWith(fields: next));
+  }
+
+  Future<void> _editFieldLabel(int index, WatermarkField field) async {
+    final ctrl = TextEditingController(text: field.label);
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('编辑字段标签前缀'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '标签文字（留空则仅显示值）',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+
+    if (updated != null) {
+      final next = List<WatermarkField>.from(_workingConfig.fields);
+      next[index] = field.copyWith(label: updated);
+      _commitConfig(_workingConfig.copyWith(fields: next));
+    }
+  }
+
+  Widget _buildStyleTab() {
+    final style = _workingConfig.style;
+    final layout = _activeLayout;
+
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: <Widget>[
+        const Text('底板颜色'),
+        const SizedBox(height: 6),
+        _buildColorRow(
+          presets: _bgColorPresets,
+          selectedHex: style.backgroundColorHex,
+          onSelect: (hex) => _commitConfig(
+            _workingConfig.copyWith(
+              style: style.copyWith(backgroundColorHex: hex),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        const Text('标题栏颜色'),
+        const SizedBox(height: 6),
+        _buildColorRow(
+          presets: _headerColorPresets,
+          selectedHex: style.headerColorHex,
+          onSelect: (hex) => _commitConfig(
+            _workingConfig.copyWith(
+              style: style.copyWith(headerColorHex: hex),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        const Text('文字颜色'),
+        const SizedBox(height: 6),
+        _buildColorRow(
+          presets: _textColorPresets,
+          selectedHex: style.textColorHex,
+          onSelect: (hex) => _commitConfig(
+            _workingConfig.copyWith(
+              style: style.copyWith(textColorHex: hex),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text('正文字号（基准短边 1080）：${style.baseFontSize.round()}'),
+        Slider(
+          value: style.baseFontSize.clamp(20.0, 56.0),
+          min: 20.0,
+          max: 56.0,
+          onChanged: (v) => _updateLiveConfigWithoutHistory(
+            _workingConfig.copyWith(
+              style: style.copyWith(baseFontSize: v, titleFontSize: v + 6),
+            ),
+          ),
+          onChangeEnd: (_) => _commitConfig(_workingConfig),
+        ),
+        Text('整体不透明度：${(layout.opacity * 100).round()}%'),
+        Slider(
+          value: layout.opacity.clamp(0.2, 1.0),
+          min: 0.2,
+          max: 1.0,
+          onChanged: (v) => _updateLiveConfigWithoutHistory(
+            _replaceActiveLayout(_workingConfig, layout.copyWith(opacity: v)),
+          ),
+          onChangeEnd: (_) => _commitConfig(_workingConfig),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('文字加粗'),
+          value: style.fontWeightName == 'bold',
+          onChanged: (v) => _commitConfig(
+            _workingConfig.copyWith(
+              style: style.copyWith(fontWeightName: v ? 'bold' : 'normal'),
+            ),
+          ),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('文字阴影（增强强光照片可读性）'),
+          value: style.textShadow,
+          onChanged: (v) => _commitConfig(
+            _workingConfig.copyWith(
+              style: style.copyWith(textShadow: v),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildColorRow({
+    required List<String> presets,
+    required String selectedHex,
+    required ValueChanged<String> onSelect,
+  }) {
+    return Wrap(
+      spacing: 10,
+      runSpacing: 8,
+      children: <Widget>[
+        for (final hex in presets)
+          GestureDetector(
+            onTap: () => onSelect(hex),
+            child: Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: parseHexColor(hex, 0x00000000),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: selectedHex.toUpperCase() == hex.toUpperCase()
+                      ? Theme.of(context).colorScheme.primary
+                      : Colors.grey,
+                  width: selectedHex.toUpperCase() == hex.toUpperCase() ? 3 : 1,
+                ),
+              ),
+              child: hex == '#00000000'
+                  ? const Icon(Icons.block, size: 16, color: Colors.grey)
+                  : null,
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildLogoTab() {
+    final logo = _workingConfig.logoConfig;
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: <Widget>[
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('显示企业 / 工程 LOGO'),
+          subtitle: const Text('使用当前工程在「工程」页上传的 LOGO'),
+          value: logo.visible,
+          onChanged: (v) => _commitConfig(
+            _workingConfig.copyWith(logoConfig: logo.copyWith(visible: v)),
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text('LOGO 位置'),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          children: <Widget>[
+            for (final pos in WatermarkLogoPosition.values)
+              ChoiceChip(
+                label: Text(
+                  switch (pos) {
+                    WatermarkLogoPosition.topLeft => '左上',
+                    WatermarkLogoPosition.topRight => '右上',
+                    WatermarkLogoPosition.bottomLeft => '左下',
+                    WatermarkLogoPosition.bottomRight => '右下',
+                  },
+                ),
+                selected: logo.position == pos,
+                onSelected: (_) => _commitConfig(
+                  _workingConfig.copyWith(
+                    logoConfig: logo.copyWith(position: pos),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Text('LOGO 尺寸（基准短边 1080）：${logo.size.round()}'),
+        Slider(
+          value: logo.size.clamp(40.0, 160.0),
+          min: 40.0,
+          max: 160.0,
+          onChanged: (v) => _updateLiveConfigWithoutHistory(
+            _workingConfig.copyWith(logoConfig: logo.copyWith(size: v)),
+          ),
+          onChangeEnd: (_) => _commitConfig(_workingConfig),
+        ),
+        Text('LOGO 不透明度：${(logo.opacity * 100).round()}%'),
+        Slider(
+          value: logo.opacity.clamp(0.2, 1.0),
+          min: 0.2,
+          max: 1.0,
+          onChanged: (v) => _updateLiveConfigWithoutHistory(
+            _workingConfig.copyWith(logoConfig: logo.copyWith(opacity: v)),
+          ),
+          onChangeEnd: (_) => _commitConfig(_workingConfig),
+        ),
+      ],
+    );
+  }
+}

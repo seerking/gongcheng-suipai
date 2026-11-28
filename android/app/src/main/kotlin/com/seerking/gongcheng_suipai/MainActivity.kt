@@ -2,15 +2,19 @@ package com.seerking.gongcheng_suipai
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 
@@ -20,7 +24,7 @@ class MainActivity : FlutterActivity() {
         private const val APP_UPDATER_CHANNEL = "com.seerking.gongcheng_suipai/app_updater"
     }
 
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val ioExecutor = Executors.newCachedThreadPool()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -75,11 +79,61 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        MethodChannel(
+        val updaterChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             APP_UPDATER_CHANNEL
-        ).setMethodCallHandler { call, result ->
+        )
+
+        updaterChannel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "downloadApkNative" -> {
+                    val downloadUrl = call.argument<String>("url")
+                    val outputPath = call.argument<String>("outputPath")
+                    if (downloadUrl.isNullOrBlank() || outputPath.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "Missing url or outputPath.", null)
+                        return@setMethodCallHandler
+                    }
+                    ioExecutor.execute {
+                        try {
+                            val savedPath = downloadWithRedirects(
+                                startUrl = downloadUrl,
+                                outputPath = outputPath,
+                                onProgress = { received, total ->
+                                    mainHandler.post {
+                                        updaterChannel.invokeMethod(
+                                            "onDownloadProgress",
+                                            mapOf(
+                                                "received" to received,
+                                                "total" to total
+                                            )
+                                        )
+                                    }
+                                }
+                            )
+                            mainHandler.post { result.success(savedPath) }
+                        } catch (e: Exception) {
+                            mainHandler.post {
+                                result.error("DOWNLOAD_FAILED", e.message ?: e.toString(), null)
+                            }
+                        }
+                    }
+                }
+                "openUrlInBrowser" -> {
+                    val url = call.argument<String>("url")
+                    if (url.isNullOrBlank()) {
+                        result.error("INVALID_URL", "URL is empty.", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("BROWSER_FAILED", e.message, null)
+                    }
+                }
                 "installApk" -> {
                     val apkPath = call.argument<String>("apkPath")
                     if (apkPath.isNullOrBlank()) {
@@ -116,8 +170,91 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(allowed)
                 }
+                "openInstallPermissionSettings" -> {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:${applicationContext.packageName}")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                        }
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("SETTINGS_FAILED", e.message, null)
+                    }
+                }
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    private fun downloadWithRedirects(
+        startUrl: String,
+        outputPath: String,
+        onProgress: (Long, Long) -> Unit
+    ): String {
+        var currentUrl = startUrl
+        var redirects = 0
+        var connection: HttpURLConnection? = null
+
+        try {
+            while (redirects < 8) {
+                connection?.disconnect()
+                val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 20_000
+                    readTimeout = 30_000
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "gongcheng-suipai-android")
+                }
+                connection = conn
+                val code = conn.responseCode
+                if (code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    code == HttpURLConnection.HTTP_MOVED_PERM ||
+                    code == HttpURLConnection.HTTP_SEE_OTHER ||
+                    code == 307 || code == 308
+                ) {
+                    val nextLocation = conn.getHeaderField("Location")
+                        ?: throw IllegalStateException("Redirect missing Location header")
+                    currentUrl = URL(URL(currentUrl), nextLocation).toString()
+                    redirects++
+                    continue
+                }
+                if (code != HttpURLConnection.HTTP_OK) {
+                    throw IllegalStateException("HTTP $code")
+                }
+
+                val totalBytes = conn.contentLengthLong
+                val outFile = File(outputPath)
+                outFile.parentFile?.mkdirs()
+
+                conn.inputStream.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        var received = 0L
+                        var lastReportAt = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            received += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportAt >= 120 || (totalBytes > 0 && received >= totalBytes)) {
+                                lastReportAt = now
+                                onProgress(received, totalBytes)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                return outputPath
+            }
+            throw IllegalStateException("Too many redirects")
+        } finally {
+            connection?.disconnect()
         }
     }
 

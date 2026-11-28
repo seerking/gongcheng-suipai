@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/update/app_update_service.dart';
 
-/// 弹出应用内版本升级对话框：支持流式下载 APK 进度展示与自动拉起安装器。
+/// 弹出应用内版本升级对话框：支持 Android 原生下载进度条、未知来源安装授权引导与一键浏览器下载兜底。
 Future<void> showAppUpdateDialog(
   BuildContext context, {
   required AppReleaseInfo release,
@@ -38,6 +38,7 @@ class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog> {
   int _receivedBytes = 0;
   int _totalBytes = 0;
   String? _statusError;
+  bool _needsInstallPermission = false;
 
   Future<void> _startDownloadAndInstall() async {
     if (_downloading) return;
@@ -47,6 +48,7 @@ class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog> {
       _receivedBytes = 0;
       _totalBytes = widget.release.apkSizeBytes;
       _statusError = null;
+      _needsInstallPermission = false;
     });
 
     final updater = ref.read(appUpdateServiceProvider);
@@ -62,6 +64,18 @@ class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog> {
           });
         },
       );
+
+      final canInstall = await updater.canRequestPackageInstalls();
+      if (!canInstall) {
+        if (!mounted) return;
+        setState(() {
+          _downloading = false;
+          _needsInstallPermission = true;
+          _statusError = '安装包已下载完成，请先在系统设置中允许「工程随拍」安装未知应用，然后再次点击立即更新。';
+        });
+        return;
+      }
+
       await updater.installApk(apkPath);
       if (mounted) {
         Navigator.of(context).pop();
@@ -70,7 +84,20 @@ class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog> {
       if (!mounted) return;
       setState(() {
         _downloading = false;
-        _statusError = '升级失败：$e';
+        _statusError = '原生下载失败：$e\n可点击下方「浏览器下载」直接继续下载安装。';
+      });
+    }
+  }
+
+  Future<void> _openInBrowser() async {
+    try {
+      await ref
+          .read(appUpdateServiceProvider)
+          .openDownloadInBrowser(widget.release);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _statusError = '拉起浏览器失败：$e';
       });
     }
   }
@@ -119,8 +146,8 @@ class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog> {
               const SizedBox(height: 8),
               Text(
                 _totalBytes > 0
-                    ? '正在下载 $percentText（${_formatBytes(_receivedBytes)} / ${_formatBytes(_totalBytes)}）'
-                    : '正在下载安装包...',
+                    ? '原生下载中 $percentText（${_formatBytes(_receivedBytes)} / ${_formatBytes(_totalBytes)}）'
+                    : '原生下载中...',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
@@ -137,12 +164,24 @@ class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: _downloading ? null : () => Navigator.of(context).pop(),
-          child: const Text('稍后提醒'),
+          child: const Text('稍后'),
         ),
-        FilledButton(
-          onPressed: _downloading ? null : _startDownloadAndInstall,
-          child: Text(_downloading ? '下载中...' : '立即更新'),
+        OutlinedButton(
+          onPressed: _openInBrowser,
+          child: const Text('浏览器下载'),
         ),
+        if (_needsInstallPermission)
+          FilledButton(
+            onPressed: () => ref
+                .read(appUpdateServiceProvider)
+                .openInstallPermissionSettings(),
+            child: const Text('去授权安装'),
+          )
+        else
+          FilledButton(
+            onPressed: _downloading ? null : _startDownloadAndInstall,
+            child: Text(_downloading ? '下载中...' : '立即更新'),
+          ),
       ],
     );
   }

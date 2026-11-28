@@ -46,8 +46,8 @@ class AppUpdateCheckResult {
 
 /// 应用内推送升级服务：
 /// - 启动静默检查 / 设置页手动检查 GitHub Releases 最新版。
-/// - 离线或网络超时时安全返回，不阻塞核心拍照与离线业务。
-/// - 支持流式下载 APK 并通过 Android FileProvider 拉起系统安装器覆盖升级。
+/// - Android 优先使用原生 `HttpURLConnection` 下载（自动兼容系统代理/VPN 与 302 重定向），并提供「浏览器下载」兜底。
+/// - 支持检测未知来源安装权限并通过 FileProvider 拉起系统安装器覆盖升级。
 class AppUpdateService {
   AppUpdateService({
     this.repoOwner = 'seerking',
@@ -167,7 +167,7 @@ class AppUpdateService {
     }
   }
 
-  /// 流式下载 APK 到应用缓存目录并回调下载进度 `[0.0, 1.0]`。
+  /// 下载 APK：Android 走原生 HttpURLConnection（兼容系统代理与重定向），非 Android 走 Dart HTTP。
   Future<String> downloadApk({
     required AppReleaseInfo release,
     required void Function(double progress, int receivedBytes, int totalBytes)
@@ -177,22 +177,51 @@ class AppUpdateService {
     final safeName =
         release.apkFileName.replaceAll(RegExp(r'[^a-zA-Z0-9._\-]'), '_');
     final targetPath = p.join(cacheDir.path, safeName);
-    final file = File(targetPath);
 
+    if (Platform.isAndroid) {
+      _updaterChannel.setMethodCallHandler((call) async {
+        if (call.method == 'onDownloadProgress') {
+          final args = call.arguments;
+          if (args is Map) {
+            final received = (args['received'] as num?)?.toInt() ?? 0;
+            final total = (args['total'] as num?)?.toInt() ?? release.apkSizeBytes;
+            final progress =
+                total > 0 ? (received / total).clamp(0.0, 1.0) : 0.0;
+            onProgress(progress, received, total);
+          }
+        }
+      });
+
+      try {
+        final savedPath = await _updaterChannel.invokeMethod<String>(
+          'downloadApkNative',
+          <String, Object?>{
+            'url': release.apkDownloadUrl,
+            'outputPath': targetPath,
+          },
+        );
+        if (savedPath == null || savedPath.isEmpty) {
+          throw StateError('原生下载未返回有效文件路径');
+        }
+        return savedPath;
+      } finally {
+        _updaterChannel.setMethodCallHandler(null);
+      }
+    }
+
+    // 非 Android 回退流式下载
+    final file = File(targetPath);
     final request = http.Request('GET', Uri.parse(release.apkDownloadUrl));
     request.headers['User-Agent'] = 'gongcheng-suipai-app';
-
     final response = await _httpClient
         .send(request)
         .timeout(const Duration(seconds: 30));
-
     if (response.statusCode != 200) {
       throw HttpException('下载失败（HTTP ${response.statusCode}）');
     }
 
     final totalBytes = response.contentLength ?? release.apkSizeBytes;
     var receivedBytes = 0;
-
     final sink = file.openWrite();
     try {
       await for (final chunk in response.stream) {
@@ -207,8 +236,33 @@ class AppUpdateService {
     } finally {
       await sink.close();
     }
-
     return targetPath;
+  }
+
+  /// 拉起系统浏览器直接下载 APK（万能兜底方案）。
+  Future<void> openDownloadInBrowser(AppReleaseInfo release) async {
+    final targetUrl = release.apkDownloadUrl.isNotEmpty
+        ? release.apkDownloadUrl
+        : release.htmlUrl;
+    if (targetUrl.isEmpty) return;
+    await _updaterChannel.invokeMethod<bool>(
+      'openUrlInBrowser',
+      <String, Object?>{'url': targetUrl},
+    );
+  }
+
+  /// 检查是否已授予「安装未知应用」权限。
+  Future<bool> canRequestPackageInstalls() async {
+    if (!Platform.isAndroid) return true;
+    final allowed =
+        await _updaterChannel.invokeMethod<bool>('canRequestPackageInstalls');
+    return allowed ?? true;
+  }
+
+  /// 跳转系统「允许安装未知应用」授权页。
+  Future<void> openInstallPermissionSettings() async {
+    if (!Platform.isAndroid) return;
+    await _updaterChannel.invokeMethod<bool>('openInstallPermissionSettings');
   }
 
   /// 调用 Android 原生 FileProvider 拉起系统 APK 安装界面。
