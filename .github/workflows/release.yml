@@ -143,7 +143,8 @@ jobs:
             sleep 10
           done
           rm -f ~/.ssh/mirror_key
-          echo "::error::mirror upload failed after 3 attempts"; exit 1
+          echo "::warning::mirror upload failed after 3 attempts; aliyun->seoul rsync cron will catch up"
+          exit 0
 
       - name: Deploy APK and latest.json to seerking.com via SCP
         env:
