@@ -1,13 +1,17 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gal/gal.dart';
 
-/// 系统相册同步服务：将带水印成品图直接保存至手机默认系统相册，不新建子文件夹。
+/// 系统相册同步服务：将带水印成品图直接保存至手机「相机」相册（Android `DCIM/Camera`）。
 class GalleryExportService {
   const GalleryExportService();
 
-  /// 将带水印成品图直接写入系统默认相册（不建文件夹），拍完后在系统相册首页立即可见。
+  static const MethodChannel _galleryChannel =
+      MethodChannel('com.seerking.gongcheng_suipai/gallery');
+
+  /// 将带水印成品图写入系统「相机」相册（`DCIM/Camera`），不再进入 `Pictures` 文件夹。
   Future<bool> syncWatermarkedPhotoToAlbum({
     required String watermarkedFilePath,
     required String projectName,
@@ -15,6 +19,20 @@ class GalleryExportService {
     final file = File(watermarkedFilePath);
     if (!await file.exists()) {
       return false;
+    }
+
+    if (Platform.isAndroid) {
+      try {
+        final saved = await _galleryChannel.invokeMethod<bool>(
+          'saveImageToCameraAlbum',
+          <String, Object>{'filePath': watermarkedFilePath},
+        );
+        if (saved == true) {
+          return true;
+        }
+      } catch (_) {
+        // 降级回落到 Gal 插件写入
+      }
     }
 
     try {
@@ -26,7 +44,6 @@ class GalleryExportService {
         return false;
       }
 
-      // 不传 album 参数，直接写入系统默认相册，不新建子文件夹
       await Gal.putImage(watermarkedFilePath);
       return true;
     } catch (_) {

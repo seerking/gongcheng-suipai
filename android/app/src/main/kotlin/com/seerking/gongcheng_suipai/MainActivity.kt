@@ -1,14 +1,18 @@
 package com.seerking.gongcheng_suipai
 
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.hardware.SensorManager
 import android.location.Address
 import android.location.Geocoder
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.OrientationEventListener
 import androidx.core.content.FileProvider
@@ -17,10 +21,13 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
@@ -30,6 +37,7 @@ class MainActivity : FlutterActivity() {
         private const val APP_UPDATER_CHANNEL = "com.seerking.gongcheng_suipai/app_updater"
         private const val DEVICE_ORIENTATION_CHANNEL = "com.seerking.gongcheng_suipai/device_orientation"
         private const val GEOCODER_CHANNEL = "com.seerking.gongcheng_suipai/geocoder"
+        private const val GALLERY_CHANNEL = "com.seerking.gongcheng_suipai/gallery"
     }
 
     private val ioExecutor = Executors.newCachedThreadPool()
@@ -38,6 +46,32 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            GALLERY_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "saveImageToCameraAlbum" -> {
+                    val filePath = call.argument<String>("filePath")
+                    if (filePath.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "Missing filePath", null)
+                        return@setMethodCallHandler
+                    }
+                    ioExecutor.execute {
+                        try {
+                            val ok = saveImageToCameraAlbum(filePath)
+                            mainHandler.post { result.success(ok) }
+                        } catch (e: Exception) {
+                            mainHandler.post {
+                                result.error("SAVE_FAILED", e.message, null)
+                            }
+                        }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
 
         EventChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -368,6 +402,74 @@ class MainActivity : FlutterActivity() {
             addr.featureName
         ).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         return if (parts.isEmpty()) null else parts.joinToString("")
+    }
+
+    private fun saveImageToCameraAlbum(filePath: String): Boolean {
+        val source = File(filePath)
+        if (!source.exists()) return false
+
+        val isPng = source.name.lowercase(Locale.US).endsWith(".png")
+        val ext = if (isPng) "png" else "jpg"
+        val mimeType = if (isPng) "image/png" else "image/jpeg"
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val displayName = "IMG_$timestamp.$ext"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = applicationContext.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                put(
+                    MediaStore.Images.Media.RELATIVE_PATH,
+                    "${Environment.DIRECTORY_DCIM}/Camera"
+                )
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return false
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(source).use { input ->
+                        input.copyTo(out, 16 * 1024)
+                    }
+                    out.flush()
+                } ?: run {
+                    resolver.delete(uri, null, null)
+                    return false
+                }
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                resolver.update(uri, doneValues, null, null)
+                return true
+            } catch (e: Exception) {
+                resolver.delete(uri, null, null)
+                throw e
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val cameraDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
+                "Camera"
+            )
+            if (!cameraDir.exists()) {
+                cameraDir.mkdirs()
+            }
+            val dest = File(cameraDir, displayName)
+            FileInputStream(source).use { input ->
+                FileOutputStream(dest).use { out ->
+                    input.copyTo(out, 16 * 1024)
+                    out.flush()
+                }
+            }
+            MediaScannerConnection.scanFile(
+                applicationContext,
+                arrayOf(dest.absolutePath),
+                arrayOf(mimeType),
+                null
+            )
+            return true
+        }
     }
 
     override fun onDestroy() {
