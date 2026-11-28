@@ -76,14 +76,24 @@ class LocationService {
     String? projectPresetAddress,
     bool requestPermissionIfNeeded = false,
   }) async {
+    final stopwatch = Stopwatch()..start();
+    Duration remainingBudget() {
+      final left = locationTimeout - stopwatch.elapsed;
+      return left > Duration.zero ? left : Duration.zero;
+    }
+
     var permissionDenied = false;
     var serviceDisabled = false;
     String? failureReason;
+    final preset = (projectPresetAddress ?? '').trim();
 
     try {
       Position? position;
       if (livePositionFetcher != null) {
-        position = await livePositionFetcher!().timeout(locationTimeout);
+        final budget = remainingBudget();
+        if (budget > Duration.zero) {
+          position = await livePositionFetcher!().timeout(budget);
+        }
       } else {
         final serviceEnabled = await Geolocator.isLocationServiceEnabled();
         if (!serviceEnabled) {
@@ -100,7 +110,7 @@ class LocationService {
             permissionDenied = true;
             failureReason = '未授予「工程记录」定位权限';
           } else {
-            position = await _fetchAndroidFriendlyPosition();
+            position = await _fetchAndroidFriendlyPosition(remainingBudget());
             if (position == null) {
               failureReason = '室内 GPS 信号弱（4 秒定位超时）';
             }
@@ -109,29 +119,43 @@ class LocationService {
       }
 
       if (position != null) {
-        final resolvedAddress = await geocodingService.reverseGeocode(
-          wgs84Lat: position.latitude,
-          wgs84Lng: position.longitude,
-          timeout: const Duration(seconds: 4),
-        );
-        final addressText =
-            (resolvedAddress != null && resolvedAddress.trim().isNotEmpty)
-                ? resolvedAddress.trim()
-                : ((projectPresetAddress ?? '').trim().isNotEmpty
-                    ? '${projectPresetAddress!.trim()}（已定位GPS）'
-                    : '已获取实时GPS（未配置地址解析Key）');
-
-        _cache = _CachedPosition(
-          lat: position.latitude,
-          lng: position.longitude,
-          addressText: addressText,
-          timestamp: _clock(),
-        );
-
+        final geocodeBudget = remainingBudget();
+        String? resolvedAddress;
+        if (geocodeBudget > Duration.zero) {
+          resolvedAddress = await geocodingService.reverseGeocode(
+            wgs84Lat: position.latitude,
+            wgs84Lng: position.longitude,
+            timeout: geocodeBudget,
+          );
+        }
+        final trimmedAddr = resolvedAddress?.trim() ?? '';
+        if (trimmedAddr.isNotEmpty) {
+          _cache = _CachedPosition(
+            lat: position.latitude,
+            lng: position.longitude,
+            addressText: trimmedAddr,
+            timestamp: _clock(),
+          );
+          return LocationResult(
+            wgs84Lat: position.latitude,
+            wgs84Lng: position.longitude,
+            addressText: trimmedAddr,
+            locationSource: LocationSourceType.liveGps,
+          );
+        }
+        if (preset.isNotEmpty) {
+          return LocationResult(
+            wgs84Lat: position.latitude,
+            wgs84Lng: position.longitude,
+            addressText: preset,
+            locationSource: LocationSourceType.projectPreset,
+            failureReason: '逆地理编码未返回地址，已使用项目预设地址',
+          );
+        }
         return LocationResult(
           wgs84Lat: position.latitude,
           wgs84Lng: position.longitude,
-          addressText: addressText,
+          addressText: '仅定位坐标（地址解析超时）',
           locationSource: LocationSourceType.liveGps,
         );
       }
@@ -154,26 +178,46 @@ class LocationService {
     }
 
     // 降级 2B：系统最近 5 分钟内已知位置（无需等待冷启动搜星）
-    if (livePositionFetcher == null && !permissionDenied && !serviceDisabled) {
-      final sysLast = await _fetchSystemLastKnownPosition();
+    if (livePositionFetcher == null &&
+        !permissionDenied &&
+        !serviceDisabled &&
+        remainingBudget() > Duration.zero) {
+      final sysLast = await _fetchSystemLastKnownPosition()
+          .timeout(remainingBudget(), onTimeout: () => null);
       if (sysLast != null) {
         final age = _clock().difference(sysLast.timestamp);
         if (age <= cacheMaxAge) {
-          final resolvedAddress = await geocodingService.reverseGeocode(
-            wgs84Lat: sysLast.latitude,
-            wgs84Lng: sysLast.longitude,
-            timeout: const Duration(seconds: 2),
-          );
-          final addressText =
-              (resolvedAddress != null && resolvedAddress.trim().isNotEmpty)
-                  ? resolvedAddress.trim()
-                  : ((projectPresetAddress ?? '').trim().isNotEmpty
-                      ? '${projectPresetAddress!.trim()}（缓存GPS）'
-                      : '已获取缓存GPS（未配置地址解析Key）');
+          final geocodeBudget = remainingBudget();
+          String? resolvedAddress;
+          if (geocodeBudget > Duration.zero) {
+            resolvedAddress = await geocodingService.reverseGeocode(
+              wgs84Lat: sysLast.latitude,
+              wgs84Lng: sysLast.longitude,
+              timeout: geocodeBudget,
+            );
+          }
+          final trimmedAddr = resolvedAddress?.trim() ?? '';
+          if (trimmedAddr.isNotEmpty) {
+            return LocationResult(
+              wgs84Lat: sysLast.latitude,
+              wgs84Lng: sysLast.longitude,
+              addressText: trimmedAddr,
+              locationSource: LocationSourceType.cachedGps,
+            );
+          }
+          if (preset.isNotEmpty) {
+            return LocationResult(
+              wgs84Lat: sysLast.latitude,
+              wgs84Lng: sysLast.longitude,
+              addressText: preset,
+              locationSource: LocationSourceType.projectPreset,
+              failureReason: failureReason ?? '缓存定位逆地理失败，已使用项目预设地址',
+            );
+          }
           return LocationResult(
             wgs84Lat: sysLast.latitude,
             wgs84Lng: sysLast.longitude,
-            addressText: addressText,
+            addressText: '仅缓存坐标（地址解析超时）',
             locationSource: LocationSourceType.cachedGps,
           );
         }
@@ -181,7 +225,6 @@ class LocationService {
     }
 
     // 降级 3：当前项目预设地址
-    final preset = (projectPresetAddress ?? '').trim();
     if (preset.isNotEmpty) {
       return LocationResult(
         addressText: preset,
@@ -203,26 +246,35 @@ class LocationService {
   }
 
   /// 兼容国内无 GMS 设备的原生定位策略：优先使用 Android 原生 LocationManager。
-  Future<Position?> _fetchAndroidFriendlyPosition() async {
+  Future<Position?> _fetchAndroidFriendlyPosition(Duration totalBudget) async {
+    if (totalBudget <= Duration.zero) return null;
     if (Platform.isAndroid) {
+      final primaryBudget = totalBudget > const Duration(milliseconds: 2500)
+          ? const Duration(milliseconds: 2500)
+          : totalBudget;
+      final sw = Stopwatch()..start();
       try {
         return await Geolocator.getCurrentPosition(
           locationSettings: AndroidSettings(
             accuracy: LocationAccuracy.medium,
             forceLocationManager: true,
-            timeLimit: locationTimeout,
+            timeLimit: primaryBudget,
           ),
-        ).timeout(locationTimeout);
+        ).timeout(primaryBudget);
       } catch (_) {
-        // 若 LocationManager 超时，再快速尝试默认 FusedLocationProvider
+        final fallbackBudget = totalBudget - sw.elapsed;
+        if (fallbackBudget <= const Duration(milliseconds: 300)) {
+          return null;
+        }
+        // 若 LocationManager 超时，再在剩余预算内快速尝试默认 FusedLocationProvider
         try {
           return await Geolocator.getCurrentPosition(
             locationSettings: AndroidSettings(
               accuracy: LocationAccuracy.low,
               forceLocationManager: false,
-              timeLimit: const Duration(seconds: 2),
+              timeLimit: fallbackBudget,
             ),
-          ).timeout(const Duration(seconds: 2));
+          ).timeout(fallbackBudget);
         } catch (_) {
           return null;
         }
@@ -231,11 +283,11 @@ class LocationService {
 
     try {
       return await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
+        locationSettings: LocationSettings(
           accuracy: LocationAccuracy.high,
-          timeLimit: locationTimeout,
+          timeLimit: totalBudget,
         ),
-      ).timeout(locationTimeout);
+      ).timeout(totalBudget);
     } catch (_) {
       return null;
     }

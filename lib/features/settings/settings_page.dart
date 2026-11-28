@@ -59,6 +59,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         release: result.release!,
         currentVersion: result.currentVersion,
       );
+      if (mounted) {
+        setState(() {
+          _updateHint =
+              '当前版本：v${result.currentVersion}（可下载 v${result.release!.versionName}）';
+        });
+      }
     }
   }
 

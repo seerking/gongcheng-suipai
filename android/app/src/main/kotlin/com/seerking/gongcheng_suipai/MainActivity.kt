@@ -408,7 +408,19 @@ class MainActivity : FlutterActivity() {
         val source = File(filePath)
         if (!source.exists()) return false
 
-        val isPng = source.name.lowercase(Locale.US).endsWith(".png")
+        val hasPngMagic = try {
+            FileInputStream(source).use { input ->
+                val header = ByteArray(4)
+                input.read(header) == 4 &&
+                    header[0] == 0x89.toByte() &&
+                    header[1] == 0x50.toByte() &&
+                    header[2] == 0x4E.toByte() &&
+                    header[3] == 0x47.toByte()
+            }
+        } catch (_: Exception) {
+            false
+        }
+        val isPng = hasPngMagic || source.name.lowercase(Locale.US).endsWith(".png")
         val ext = if (isPng) "png" else "jpg"
         val mimeType = if (isPng) "image/png" else "image/jpeg"
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())

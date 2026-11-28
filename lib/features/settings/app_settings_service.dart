@@ -19,14 +19,25 @@ class AppSettingsModel {
   });
 
   factory AppSettingsModel.fromJson(Map<String, dynamic> json) {
+    final rawLat = (json['customLat'] as num?)?.toDouble();
+    final rawLng = (json['customLng'] as num?)?.toDouble();
+    final validLat =
+        rawLat != null && rawLat.isFinite && rawLat >= -90 && rawLat <= 90
+            ? rawLat
+            : null;
+    final validLng =
+        rawLng != null && rawLng.isFinite && rawLng >= -180 && rawLng <= 180
+            ? rawLng
+            : null;
+
     return AppSettingsModel(
       autoSyncToGallery: json['autoSyncToGallery'] as bool? ?? true,
       showWeather: json['showWeather'] as bool? ?? true,
       weatherText: json['weatherText'] as String? ?? '',
       showCoordinates: json['showCoordinates'] as bool? ?? true,
       useCustomCoordinates: json['useCustomCoordinates'] as bool? ?? false,
-      customLat: (json['customLat'] as num?)?.toDouble(),
-      customLng: (json['customLng'] as num?)?.toDouble(),
+      customLat: validLat,
+      customLng: validLng,
     );
   }
 
@@ -92,11 +103,11 @@ class AppSettingsNotifier extends Notifier<AppSettingsModel> {
   }
 
   Future<void> updateSettings(AppSettingsModel next) async {
-    state = next;
     final root = await ref.read(appStorageServiceProvider).getRootDirectory();
     final file = File(p.join(root.path, _settingsFileName));
     const encoder = JsonEncoder.withIndent('  ');
     await file.writeAsString(encoder.convert(next.toJson()), flush: true);
+    state = next;
   }
 }
 

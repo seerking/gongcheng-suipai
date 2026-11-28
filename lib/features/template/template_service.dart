@@ -87,7 +87,7 @@ class TemplateService {
     return templatesDao.setDefaultTemplate(templateId);
   }
 
-  /// 复制模板（生成的副本均为可删除、可自由修改的自定义模板）。
+  /// 复制模板（生成的副本均为可删除、可自由修改的自定义模板，并记录来源预置模板 ID）。
   Future<String> duplicateTemplate(
     Template source, {
     String? customName,
@@ -96,14 +96,20 @@ class TemplateService {
     final now = DateTime.now();
     final name = (customName ?? '${source.name}（副本）').trim();
 
+    var config = WatermarkTemplateConfig.fromJsonString(source.configJson);
+    final originPresetId = source.isPreset ? source.id : config.sourcePresetId;
+    if (originPresetId != null && originPresetId != config.sourcePresetId) {
+      config = config.copyWith(sourcePresetId: originPresetId);
+    }
+
     await templatesDao.insertTemplate(
       TemplatesCompanion.insert(
         id: newId,
         name: name.isEmpty ? '自定义模板' : name,
-        schemaVersion: Value(source.schemaVersion),
+        schemaVersion: Value(config.schemaVersion),
         isDefault: const Value(false),
         isPreset: const Value(false),
-        configJson: source.configJson,
+        configJson: config.toJsonString(),
         createdAt: now,
         updatedAt: now,
       ),
@@ -124,6 +130,12 @@ class TemplateService {
   }
 
   Future<bool> saveConfig(Template target, WatermarkTemplateConfig config) {
+    for (final field in config.fields) {
+      if (field.fieldKey == WatermarkFieldKey.shootTime &&
+          !WatermarkTemplateConfig.isValidTimeFormat(field.timeFormat)) {
+        throw FormatException('时间格式无效：${field.timeFormat}');
+      }
+    }
     return templatesDao.updateTemplate(
       TemplatesCompanion(
         id: Value(target.id),
@@ -134,11 +146,18 @@ class TemplateService {
     );
   }
 
-  /// 获取某模板的恢复默认配置（若为预置模板返回出厂规格，否则返回工程标准款规格）。
+  /// 获取某模板的恢复默认配置（优先按自身 ID 或来源预置 ID 匹配，否则回退工程标准款）。
   WatermarkTemplateConfig getFactoryDefaultConfig(Template target) {
+    final currentConfig =
+        WatermarkTemplateConfig.fromJsonString(target.configJson);
+    final matchId = currentConfig.sourcePresetId ?? target.id;
     for (final spec in PresetTemplates.all) {
-      if (spec.id == target.id) {
-        return WatermarkTemplateConfig.fromJsonString(spec.configJson);
+      if (spec.id == matchId) {
+        final presetConfig =
+            WatermarkTemplateConfig.fromJsonString(spec.configJson);
+        return target.isPreset
+            ? presetConfig
+            : presetConfig.copyWith(sourcePresetId: spec.id);
       }
     }
     return WatermarkTemplateConfig.fromJsonString(
@@ -177,7 +196,7 @@ class TemplateService {
     return outFile;
   }
 
-  /// 校验并导入模板 JSON 字符串（校验 schemaVersion，对缺失字段做安全缺省兼容）。
+  /// 校验并导入模板 JSON 字符串（校验 format 魔数、schemaVersion 一致性及字段合法性）。
   Future<String> importTemplateFromJsonString(
     String rawJson, {
     String? fallbackName,
@@ -197,6 +216,10 @@ class TemplateService {
     String importedName;
 
     if (root['config'] is Map) {
+      final format = root['format'];
+      if (format != null && format != exportFormatMagic) {
+        throw const FormatException('不是有效的工程随拍水印模板文件');
+      }
       configMap = Map<String, dynamic>.from(root['config'] as Map);
       importedName = (root['name'] as String? ?? '').trim();
     } else {
@@ -204,19 +227,30 @@ class TemplateService {
       importedName = '';
     }
 
-    final rawSchema = root['schemaVersion'] ?? configMap['schemaVersion'] ?? 1;
-    if (rawSchema is! num || rawSchema.toInt() < 1) {
+    final topSchema = root['schemaVersion'];
+    final innerSchema = configMap['schemaVersion'];
+    final rawSchema = topSchema ?? innerSchema ?? 1;
+    if (rawSchema is! int || rawSchema < 1) {
       throw const FormatException('模板 schemaVersion 无效');
     }
-    if (rawSchema.toInt() > WatermarkTemplateConfig.supportedSchemaVersion) {
+    if (rawSchema > WatermarkTemplateConfig.supportedSchemaVersion) {
       throw FormatException(
-        '模板版本（v${rawSchema.toInt()}）高于当前 App 支持版本（v${WatermarkTemplateConfig.supportedSchemaVersion}），请先升级 App',
+        '模板版本（v$rawSchema）高于当前 App 支持版本（v${WatermarkTemplateConfig.supportedSchemaVersion}），请先升级 App',
       );
+    }
+    if (topSchema is int && innerSchema is int && topSchema != innerSchema) {
+      throw const FormatException('模板外层与内层 schemaVersion 不一致');
     }
 
     final parsedConfig = WatermarkTemplateConfig.fromJson(configMap);
     if (parsedConfig.fields.isEmpty) {
       throw const FormatException('模板缺少有效字段配置（fields 不能为空）');
+    }
+    for (final field in parsedConfig.fields) {
+      if (field.fieldKey == WatermarkFieldKey.shootTime &&
+          !WatermarkTemplateConfig.isValidTimeFormat(field.timeFormat)) {
+        throw FormatException('模板包含无效的时间格式：${field.timeFormat}');
+      }
     }
 
     final finalName = importedName.isNotEmpty

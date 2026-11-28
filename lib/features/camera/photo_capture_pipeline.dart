@@ -34,6 +34,31 @@ class CapturePipelineResult {
   final bool syncedToGallery;
 }
 
+/// 相册单张补打失败记录。
+class GalleryImportFailure {
+  const GalleryImportFailure({
+    required this.fileName,
+    required this.error,
+  });
+
+  final String fileName;
+  final String error;
+}
+
+/// 相册批量补打聚合结果（避免单张损坏导致整批异常冒泡并引发重复导入）。
+class GalleryBatchImportResult {
+  const GalleryBatchImportResult({
+    required this.successes,
+    required this.failures,
+  });
+
+  final List<CapturePipelineResult> successes;
+  final List<GalleryImportFailure> failures;
+
+  int get successCount => successes.length;
+  int get failureCount => failures.length;
+}
+
 /// 拍照与相册补打统一异步流水线（严格遵守红线 1、4、5、6）：
 /// 原图独立落盘 → 固化 `metadataJson` 快照 → `WatermarkComposer` 离屏合成 → 入库 → 同步系统相册。
 class PhotoCapturePipeline {
@@ -172,7 +197,7 @@ class PhotoCapturePipeline {
   }
 
   /// 相册多选/单选导入补打水印：自动读取原图 EXIF 拍摄时间与 GPS 坐标后走统一合成管线。
-  Future<List<CapturePipelineResult>> importAndStampFromGallery({
+  Future<GalleryBatchImportResult> importAndStampFromGallery({
     required List<XFile> pickedFiles,
     required Project project,
     required Template template,
@@ -181,71 +206,93 @@ class PhotoCapturePipeline {
     bool syncToGallery = true,
     void Function(int current, int total)? onProgress,
   }) async {
-    final results = <CapturePipelineResult>[];
+    final successes = <CapturePipelineResult>[];
+    final failures = <GalleryImportFailure>[];
 
     for (var i = 0; i < pickedFiles.length; i++) {
       onProgress?.call(i + 1, pickedFiles.length);
       final file = pickedFiles[i];
-      final bytes = await File(file.path).readAsBytes();
-      final exif = await ExifHelper.parseFromBytes(bytes);
-
-      LocationResult location;
-      if (exif.wgs84Lat != null && exif.wgs84Lng != null) {
-        final geocoded = await geocodingService.reverseGeocode(
-          wgs84Lat: exif.wgs84Lat!,
-          wgs84Lng: exif.wgs84Lng!,
-          timeout: const Duration(seconds: 2),
-        );
-        final addressText =
-            (geocoded != null && geocoded.trim().isNotEmpty)
-                ? geocoded.trim()
-                : (project.address.trim().isNotEmpty
-                    ? project.address.trim()
-                    : '来自原图 EXIF 坐标');
-        location = LocationResult(
-          wgs84Lat: exif.wgs84Lat,
-          wgs84Lng: exif.wgs84Lng,
-          addressText: addressText,
-          locationSource: LocationSourceType.liveGps,
-        );
-      } else if (project.address.trim().isNotEmpty) {
-        location = LocationResult(
-          addressText: project.address.trim(),
-          locationSource: LocationSourceType.projectPreset,
-        );
-      } else {
-        location = const LocationResult(
-          addressText: '定位失败',
-          locationSource: LocationSourceType.failed,
-        );
-      }
-
-      // 校验图片可解码（提前发现损坏文件）
-      ui.ImmutableBuffer? buf;
-      ui.ImageDescriptor? desc;
       try {
-        buf = await ui.ImmutableBuffer.fromUint8List(bytes);
-        desc = await ui.ImageDescriptor.encoded(buf);
-      } finally {
-        desc?.dispose();
-        buf?.dispose();
-      }
+        final bytes = await File(file.path).readAsBytes();
+        final exif = await ExifHelper.parseFromBytes(bytes);
 
-      final res = await processPhoto(
-        sourceFilePath: file.path,
-        project: project,
-        template: template,
-        partName: partName,
-        remark: remark,
-        location: location,
-        isImported: true,
-        overrideShootTime: exif.shootTime ?? DateTime.now(),
-        syncToGallery: syncToGallery,
-      );
-      results.add(res);
+        LocationResult location;
+        if (exif.wgs84Lat != null && exif.wgs84Lng != null) {
+          final geocoded = await geocodingService.reverseGeocode(
+            wgs84Lat: exif.wgs84Lat!,
+            wgs84Lng: exif.wgs84Lng!,
+            timeout: const Duration(seconds: 2),
+          );
+          final trimmedAddr = geocoded?.trim() ?? '';
+          if (trimmedAddr.isNotEmpty) {
+            location = LocationResult(
+              wgs84Lat: exif.wgs84Lat,
+              wgs84Lng: exif.wgs84Lng,
+              addressText: trimmedAddr,
+              locationSource: LocationSourceType.liveGps,
+            );
+          } else if (project.address.trim().isNotEmpty) {
+            location = LocationResult(
+              wgs84Lat: exif.wgs84Lat,
+              wgs84Lng: exif.wgs84Lng,
+              addressText: project.address.trim(),
+              locationSource: LocationSourceType.projectPreset,
+            );
+          } else {
+            location = LocationResult(
+              wgs84Lat: exif.wgs84Lat,
+              wgs84Lng: exif.wgs84Lng,
+              addressText: '来自原图 EXIF 坐标',
+              locationSource: LocationSourceType.liveGps,
+            );
+          }
+        } else if (project.address.trim().isNotEmpty) {
+          location = LocationResult(
+            addressText: project.address.trim(),
+            locationSource: LocationSourceType.projectPreset,
+          );
+        } else {
+          location = const LocationResult(
+            addressText: '定位失败',
+            locationSource: LocationSourceType.failed,
+          );
+        }
+
+        // 校验图片可解码（提前发现损坏文件）
+        ui.ImmutableBuffer? buf;
+        ui.ImageDescriptor? desc;
+        try {
+          buf = await ui.ImmutableBuffer.fromUint8List(bytes);
+          desc = await ui.ImageDescriptor.encoded(buf);
+        } finally {
+          desc?.dispose();
+          buf?.dispose();
+        }
+
+        final res = await processPhoto(
+          sourceFilePath: file.path,
+          project: project,
+          template: template,
+          partName: partName,
+          remark: remark,
+          location: location,
+          isImported: true,
+          overrideShootTime: exif.shootTime ?? DateTime.now(),
+          syncToGallery: syncToGallery,
+        );
+        successes.add(res);
+      } catch (e) {
+        final name = file.name.isNotEmpty
+            ? file.name
+            : file.path.split(Platform.pathSeparator).last;
+        failures.add(GalleryImportFailure(fileName: name, error: '$e'));
+      }
     }
 
-    return results;
+    return GalleryBatchImportResult(
+      successes: successes,
+      failures: failures,
+    );
   }
 }
 

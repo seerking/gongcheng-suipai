@@ -32,6 +32,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
 
   bool _isLandscape = false;
   bool _saving = false;
+  late String _savedConfigJson;
 
   // 手势拖动/双指缩放临时基准值（在 onScaleEnd 统一压入撤销栈）
   WatermarkLayout? _layoutAtGestureStart;
@@ -68,6 +69,35 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
         WatermarkTemplateConfig.fromJsonString(widget.template.configJson);
     _history = TemplateHistoryStack(initial, maxSteps: 30);
     _workingConfig = initial;
+    _savedConfigJson = initial.toJsonString();
+  }
+
+  bool get _isDirty => _workingConfig.toJsonString() != _savedConfigJson;
+
+  Future<void> _confirmDiscardAndPop() async {
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('放弃未保存的模板修改？'),
+        content: const Text('当前模板配置尚未保存，返回将丢失本次修改。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('继续编辑'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('放弃修改'),
+          ),
+        ],
+      ),
+    );
+    if (discard == true && mounted) {
+      setState(() {
+        _savedConfigJson = _workingConfig.toJsonString();
+      });
+      Navigator.of(context).pop();
+    }
   }
 
   @override
@@ -175,6 +205,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
           .read(templateServiceProvider)
           .saveConfig(widget.template, _workingConfig);
       if (!mounted) return;
+      _savedConfigJson = _workingConfig.toJsonString();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('模板配置已保存')),
       );
@@ -223,7 +254,14 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
     final previewContext = _buildPreviewContext();
     final aspectRatio = _isLandscape ? 4.0 / 3.0 : 3.0 / 4.0;
 
-    return Scaffold(
+    return PopScope(
+      canPop: !_isDirty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _confirmDiscardAndPop();
+        }
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: Text(widget.template.name),
         actions: <Widget>[
@@ -306,6 +344,9 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
                             // 红线 3：单指拖拽平移，双指缩放，全部执行 [0.0, 1.0] 边界钳制
                             if (details.pointerCount == 1 ||
                                 details.scale == 1.0) {
+                              if (details.focalPointDelta == Offset.zero) {
+                                return;
+                              }
                               final dxNorm = details.focalPointDelta.dx /
                                   constraints.maxWidth;
                               final dyNorm = details.focalPointDelta.dy /
@@ -410,6 +451,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
             ),
           ),
         ],
+      ),
       ),
     );
   }

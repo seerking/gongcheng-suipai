@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'coordinate_converter.dart';
+
 /// 国内逆地理编码抽象接口（严禁接入 Google Geocoding API，遵守红线 5）。
 abstract class GeocodingService {
   Future<String?> reverseGeocode({
@@ -25,12 +27,13 @@ class NativeAndroidGeocodingService extends GeocodingService {
   }) async {
     if (!Platform.isAndroid) return null;
     try {
+      final gcj = CoordinateConverter.wgs84ToGcj02(wgs84Lat, wgs84Lng);
       final addr = await _channel
           .invokeMethod<String>(
             'reverseGeocodeNative',
             <String, Object?>{
-              'lat': wgs84Lat,
-              'lng': wgs84Lng,
+              'lat': gcj.latitude,
+              'lng': gcj.longitude,
             },
           )
           .timeout(timeout);

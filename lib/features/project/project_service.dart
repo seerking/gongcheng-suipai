@@ -104,33 +104,44 @@ class ProjectService {
     }
 
     String? nextLogoPath = existing.logoPath;
+    String? newlyCopiedLogoPath;
     if (clearLogo) {
-      await storageService.deleteLogoFileIfExists(existing.logoPath);
       nextLogoPath = null;
     } else if (newSourceLogoPath != null &&
         newSourceLogoPath.trim().isNotEmpty &&
         newSourceLogoPath != existing.logoPath) {
-      nextLogoPath = await storageService.copyLogoToPrivateDir(
+      newlyCopiedLogoPath = await storageService.copyLogoToPrivateDir(
         sourcePath: newSourceLogoPath,
         projectId: existing.id,
       );
-      await storageService.deleteLogoFileIfExists(existing.logoPath);
+      nextLogoPath = newlyCopiedLogoPath;
     }
 
-    await projectsDao.updateProject(
-      ProjectsCompanion(
-        id: Value(existing.id),
-        name: Value(trimmedName),
-        address: Value(address.trim()),
-        clientUnit: Value(clientUnit.trim()),
-        contractorUnit: Value(contractorUnit.trim()),
-        supervisorUnit: Value(supervisorUnit.trim()),
-        manager: Value(manager.trim()),
-        logoPath: Value(nextLogoPath),
-        isCurrent: Value(setAsCurrent),
-        updatedAt: Value(DateTime.now()),
-      ),
-    );
+    try {
+      await projectsDao.updateProject(
+        ProjectsCompanion(
+          id: Value(existing.id),
+          name: Value(trimmedName),
+          address: Value(address.trim()),
+          clientUnit: Value(clientUnit.trim()),
+          contractorUnit: Value(contractorUnit.trim()),
+          supervisorUnit: Value(supervisorUnit.trim()),
+          manager: Value(manager.trim()),
+          logoPath: Value(nextLogoPath),
+          isCurrent: Value(setAsCurrent),
+          updatedAt: Value(DateTime.now()),
+        ),
+      );
+    } catch (_) {
+      if (newlyCopiedLogoPath != null) {
+        await storageService.deleteLogoFileIfExists(newlyCopiedLogoPath);
+      }
+      rethrow;
+    }
+
+    if (clearLogo || newlyCopiedLogoPath != null) {
+      await storageService.deleteLogoFileIfExists(existing.logoPath);
+    }
   }
 
   /// 切换当前默认生效项目。

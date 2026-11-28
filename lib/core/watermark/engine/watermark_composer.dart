@@ -352,6 +352,8 @@ class WatermarkComposer {
         return;
       } on MissingPluginException {
         // 单元测试等无原生通道环境自动回退 PNG 写入
+      } on PlatformException {
+        // 原生 JPEG 编码失败时兜底回退 PNG 写入，避免照片丢失
       }
     }
 

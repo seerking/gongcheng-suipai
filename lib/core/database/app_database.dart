@@ -36,6 +36,9 @@ class AppDatabase extends _$AppDatabase {
         onCreate: (m) async {
           await m.createAll();
         },
+        onUpgrade: (m, from, to) async {
+          // 后续升级 schemaVersion 时在此按版本增量迁移
+        },
         beforeOpen: (details) async {
           await customStatement('PRAGMA foreign_keys = ON');
           await templatesDao.ensurePresetTemplatesSeeded();

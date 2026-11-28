@@ -109,6 +109,8 @@ class WatermarkCanvasDrawer {
       final contentHeight =
           logoInHeader ? math.max(textHeight, logoSize) : textHeight;
       headerHeight = contentHeight + headerVerticalPad * 2;
+    } else if (logoInHeader) {
+      headerHeight = logoSize + headerVerticalPad * 2;
     }
 
     // 2. 排版正文每一行（长文本按 maxWidth 自动折行并动态撑开底板高度）
@@ -228,9 +230,10 @@ class WatermarkCanvasDrawer {
       canvas.drawRRect(panelRRect, bgPaint);
     }
 
+    // 统一裁剪到面板圆角区域内，防止超长内容溢出底板
+    canvas.clipRRect(panelRRect);
+
     if (headerHeight > 0 && hdrColor.a > 0) {
-      canvas.save();
-      canvas.clipRRect(panelRRect);
       final headerRect = ui.Rect.fromLTWH(
         panelRect.left,
         panelRect.top,
@@ -238,33 +241,32 @@ class WatermarkCanvasDrawer {
         headerHeight,
       );
       canvas.drawRect(headerRect, ui.Paint()..color = hdrColor);
-      canvas.restore();
     }
 
-    // 5. 绘制标题文字与顶部 LOGO
-    if (headerParagraph != null) {
-      final isLogoLeft =
-          logoInHeader && config.logoConfig.position == WatermarkLogoPosition.topLeft;
-      final isLogoRight =
-          logoInHeader && config.logoConfig.position == WatermarkLogoPosition.topRight;
+    // 5. 绘制标题文字与顶部 LOGO（顶部 LOGO 不依赖标题文字是否存在）
+    final isLogoLeft =
+        logoInHeader && config.logoConfig.position == WatermarkLogoPosition.topLeft;
+    final isLogoRight =
+        logoInHeader && config.logoConfig.position == WatermarkLogoPosition.topRight;
 
+    if (headerParagraph != null) {
       final textLeft = panelRect.left + padding + (isLogoLeft ? logoSize + logoGap : 0.0);
       final textTop =
           panelRect.top + (headerHeight - headerParagraph.height) / 2.0;
       canvas.drawParagraph(headerParagraph, ui.Offset(textLeft, textTop));
+    }
 
-      if (logoInHeader) {
-        final logoLeft = isLogoRight
-            ? panelRect.right - padding - logoSize
-            : panelRect.left + padding;
-        final logoTop = panelRect.top + (headerHeight - logoSize) / 2.0;
-        _drawLogo(
-          canvas: canvas,
-          logoImage: logoImage,
-          targetRect: ui.Rect.fromLTWH(logoLeft, logoTop, logoSize, logoSize),
-          opacity: config.logoConfig.opacity * layout.opacity,
-        );
-      }
+    if (logoInHeader) {
+      final logoLeft = isLogoRight
+          ? panelRect.right - padding - logoSize
+          : panelRect.left + padding;
+      final logoTop = panelRect.top + (headerHeight - logoSize) / 2.0;
+      _drawLogo(
+        canvas: canvas,
+        logoImage: logoImage,
+        targetRect: ui.Rect.fromLTWH(logoLeft, logoTop, logoSize, logoSize),
+        opacity: config.logoConfig.opacity * layout.opacity,
+      );
     }
 
     // 6. 绘制正文行（含施工/监理单位通栏蓝色重点条）与底部 LOGO
@@ -280,8 +282,6 @@ class WatermarkCanvasDrawer {
 
       for (final run in runMetrics) {
         if (run.isHighlight && hdrColor.a > 0) {
-          canvas.save();
-          canvas.clipRRect(panelRRect);
           final bandRect = ui.Rect.fromLTWH(
             panelRect.left,
             sectionTop,
@@ -289,7 +289,6 @@ class WatermarkCanvasDrawer {
             run.height,
           );
           canvas.drawRect(bandRect, ui.Paint()..color = hdrColor);
-          canvas.restore();
         }
 
         var cursorY = sectionTop + run.topPad;
@@ -334,25 +333,41 @@ class WatermarkCanvasDrawer {
     double left = canvasSize.width * layout.x;
     double top = canvasSize.height * layout.y;
 
-    // 对于居中/右侧/底部停靠的语义做智能贴边辅助，同时保留归一化 x/y 微调能力。
     switch (layout.anchor) {
       case WatermarkAnchor.topCenter:
       case WatermarkAnchor.center:
       case WatermarkAnchor.bottomCenter:
-        if ((layout.x - 0.5).abs() < 0.02 || layout.x <= 0.04) {
-          left = (canvasSize.width - panelSize.width) / 2.0;
-        }
+        left = (canvasSize.width - panelSize.width) / 2.0;
         break;
       case WatermarkAnchor.topRight:
       case WatermarkAnchor.centerRight:
       case WatermarkAnchor.bottomRight:
-        if (left + panelSize.width > canvasSize.width) {
+        if (layout.x <= 0.04 || left + panelSize.width > canvasSize.width) {
           left = maxLeft;
         }
         break;
       case WatermarkAnchor.topLeft:
       case WatermarkAnchor.centerLeft:
       case WatermarkAnchor.bottomLeft:
+        break;
+    }
+
+    switch (layout.anchor) {
+      case WatermarkAnchor.centerLeft:
+      case WatermarkAnchor.center:
+      case WatermarkAnchor.centerRight:
+        top = (canvasSize.height - panelSize.height) / 2.0;
+        break;
+      case WatermarkAnchor.bottomLeft:
+      case WatermarkAnchor.bottomCenter:
+      case WatermarkAnchor.bottomRight:
+        if (layout.y <= 0.04 || top + panelSize.height > canvasSize.height) {
+          top = maxTop;
+        }
+        break;
+      case WatermarkAnchor.topLeft:
+      case WatermarkAnchor.topCenter:
+      case WatermarkAnchor.topRight:
         break;
     }
 

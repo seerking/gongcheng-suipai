@@ -403,37 +403,47 @@ class _CameraPageState extends ConsumerState<CameraPage>
     final template = _resolveActiveTemplate(templates);
     if (template == null) return;
 
-    // 优先同步读取当前项目配置，避免在 takePicture 之前等待 SQLite I/O
-    final project = ref.read(currentProjectProvider).asData?.value ??
-        await _ensureActiveWatermarkProfile();
-    if (!mounted) return;
-
-    final uiIsLandscape =
-        MediaQuery.of(context).orientation == Orientation.landscape;
-    final desiredDeviceTurns = uiIsLandscape ? 0 : _deviceQuarterTurns;
-    final settings = ref.read(appSettingsProvider);
-    final partSnapshot = _partController.text;
-    final remarkSnapshot = _remarkController.text;
-    final forceFourByThreeSnapshot = _forceFourByThree;
-    final shootTimeSnapshot = DateTime.now();
-
-    // 0ms 快照当前有效定位；若尚未拿到实时 GPS，仅在后台静默刷新供下一张使用
-    final finalLoc = _resolveEffectiveLocation(project, settings);
-    if (_location.locationSource != LocationSourceType.liveGps &&
-        _location.locationSource != LocationSourceType.cachedGps) {
-      unawaited(_refreshLocation(requestPermission: false));
-    }
-
-    // 立即给予接近原生相机的触觉与快门闪烁反馈
-    HapticFeedback.mediumImpact();
-    _triggerShutterFlash();
-
+    // 检查通过后立即同步置锁，防止冷启动异步加载项目期间快速连点触发双次拍照
     setState(() {
       _capturing = true;
     });
 
     XFile? captured;
+    late final Project project;
+    late final bool forceFourByThreeSnapshot;
+    late final int desiredDeviceTurns;
+    late final AppSettingsModel settings;
+    late final String partSnapshot;
+    late final String remarkSnapshot;
+    late final DateTime shootTimeSnapshot;
+    late final LocationResult finalLoc;
+
     try {
+      // 优先同步读取当前项目配置，避免在 takePicture 之前等待 SQLite I/O
+      project = ref.read(currentProjectProvider).asData?.value ??
+          await _ensureActiveWatermarkProfile();
+      if (!mounted) return;
+
+      final uiIsLandscape =
+          MediaQuery.of(context).orientation == Orientation.landscape;
+      desiredDeviceTurns = uiIsLandscape ? 0 : _deviceQuarterTurns;
+      settings = ref.read(appSettingsProvider);
+      partSnapshot = _partController.text;
+      remarkSnapshot = _remarkController.text;
+      forceFourByThreeSnapshot = _forceFourByThree;
+      shootTimeSnapshot = DateTime.now();
+
+      // 0ms 快照当前有效定位；若尚未拿到实时 GPS，仅在后台静默刷新供下一张使用
+      finalLoc = _resolveEffectiveLocation(project, settings);
+      if (_location.locationSource != LocationSourceType.liveGps &&
+          _location.locationSource != LocationSourceType.cachedGps) {
+        unawaited(_refreshLocation(requestPermission: false));
+      }
+
+      // 立即给予接近原生相机的触觉与快门闪烁反馈
+      HapticFeedback.mediumImpact();
+      _triggerShutterFlash();
+
       captured = await _cameraManager.takePicture();
     } catch (e) {
       if (mounted) {
@@ -514,30 +524,32 @@ class _CameraPageState extends ConsumerState<CameraPage>
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('相册补打水印（已选 ${picked.length} 张）'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            const Text('将自动解析原图 EXIF 拍摄时间与经纬度，无 EXIF 时自动降级使用当前时间/项目预设地址。'),
-            const SizedBox(height: 12),
-            TextField(
-              controller: partCtrl,
-              decoration: const InputDecoration(
-                labelText: '施工部位',
-                border: OutlineInputBorder(),
-                isDense: true,
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Text('将自动解析原图 EXIF 拍摄时间与经纬度，无 EXIF 时自动降级使用当前时间/项目预设地址。'),
+              const SizedBox(height: 12),
+              TextField(
+                controller: partCtrl,
+                decoration: const InputDecoration(
+                  labelText: '施工部位',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
               ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: remarkCtrl,
-              decoration: const InputDecoration(
-                labelText: '现场备注',
-                border: OutlineInputBorder(),
-                isDense: true,
+              const SizedBox(height: 10),
+              TextField(
+                controller: remarkCtrl,
+                decoration: const InputDecoration(
+                  labelText: '现场备注',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
         actions: <Widget>[
           TextButton(
@@ -567,7 +579,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
 
     try {
       final autoSync = ref.read(appSettingsProvider).autoSyncToGallery;
-      final results =
+      final batchResult =
           await ref.read(photoCapturePipelineProvider).importAndStampFromGallery(
                 pickedFiles: picked,
                 project: project,
@@ -577,10 +589,12 @@ class _CameraPageState extends ConsumerState<CameraPage>
                 syncToGallery: autoSync,
               );
       if (!mounted) return;
+      final msg = batchResult.failureCount == 0
+          ? '相册补打完成：成功合成 ${batchResult.successCount} 张水印照片并已归档'
+          : '相册补打完成：成功 ${batchResult.successCount} 张，失败 ${batchResult.failureCount} 张'
+              '（${batchResult.failures.map((f) => f.fileName).join('、')}）';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('相册补打完成：成功合成 ${results.length} 张水印照片并已归档'),
-        ),
+        SnackBar(content: Text(msg)),
       );
     } catch (e) {
       if (!mounted) return;
@@ -596,7 +610,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
     }
   }
 
-  void _onPreviewTapDown(TapDownDetails details, BoxConstraints constraints) {
+  void _onPreviewTapUp(TapUpDetails details, BoxConstraints constraints) {
     final local = details.localPosition;
     final normX = local.dx / constraints.maxWidth;
     final normY = local.dy / constraints.maxHeight;
@@ -1061,10 +1075,10 @@ class _CameraPageState extends ConsumerState<CameraPage>
                   ),
                 )
               else if (_cameraManager.controller != null)
-                // 红线 3：仅使用 onTapDown + onScaleStart/Update，严禁同时注册 onPanUpdate
+                // 红线 3：仅使用 onTapUp + onScaleStart/Update，严禁同时注册 onPanUpdate
                 GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onTapDown: (d) => _onPreviewTapDown(d, constraints),
+                  onTapUp: (d) => _onPreviewTapUp(d, constraints),
                   onScaleStart: (_) {
                     _baseZoomOnScaleStart = _cameraManager.currentZoom;
                   },

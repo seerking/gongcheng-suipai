@@ -240,8 +240,31 @@ class AppUpdateService {
     );
   }
 
+  Future<String>? _activeDownloadFuture;
+
   /// 下载 APK：Android 走原生 HttpURLConnection（兼容系统代理与重定向），非 Android 走 Dart HTTP。
   Future<String> downloadApk({
+    required AppReleaseInfo release,
+    required void Function(double progress, int receivedBytes, int totalBytes)
+        onProgress,
+  }) async {
+    final inflight = _activeDownloadFuture;
+    if (inflight != null) {
+      return inflight;
+    }
+
+    final future = _downloadApkInternal(release: release, onProgress: onProgress);
+    _activeDownloadFuture = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_activeDownloadFuture, future)) {
+        _activeDownloadFuture = null;
+      }
+    }
+  }
+
+  Future<String> _downloadApkInternal({
     required AppReleaseInfo release,
     required void Function(double progress, int receivedBytes, int totalBytes)
         onProgress,
@@ -366,7 +389,18 @@ class AppUpdateService {
     return v.trim();
   }
 
-  /// 语义化版本号比较：当 `remote > current` 时返回 `true`。
+  static String _extractPreRelease(String raw) {
+    var v = raw.trim();
+    final plusIndex = v.indexOf('+');
+    if (plusIndex >= 0) {
+      v = v.substring(0, plusIndex);
+    }
+    final dashIndex = v.indexOf('-');
+    if (dashIndex < 0) return '';
+    return v.substring(dashIndex + 1).trim().toLowerCase();
+  }
+
+  /// 语义化版本号比较：当 `remote > current` 时返回 `true`（正式版 > 预发布版）。
   static bool isNewerVersion(String remote, String current) {
     final rParts = normalizeVersion(remote)
         .split('.')
@@ -383,6 +417,14 @@ class AppUpdateService {
       final c = i < cParts.length ? cParts[i] : 0;
       if (r > c) return true;
       if (r < c) return false;
+    }
+
+    final rPre = _extractPreRelease(remote);
+    final cPre = _extractPreRelease(current);
+    if (rPre.isEmpty && cPre.isNotEmpty) return true;
+    if (rPre.isNotEmpty && cPre.isEmpty) return false;
+    if (rPre.isNotEmpty && cPre.isNotEmpty) {
+      return rPre.compareTo(cPre) > 0;
     }
     return false;
   }

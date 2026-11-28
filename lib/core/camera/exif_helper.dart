@@ -29,37 +29,70 @@ class ExifHelper {
 
   /// 从图片字节中解析 EXIF 方向、拍摄时间与 GPS 坐标（安全容错，无 EXIF 不抛异常）。
   static Future<ExifMetadata> parseFromBytes(Uint8List bytes) async {
+    final Map<String, IfdTag> tags;
     try {
-      final tags = await readExifFromBytes(bytes);
-      if (tags.isEmpty) {
-        return const ExifMetadata(orientation: 1, quarterTurns: 0);
-      }
-
-      final orientation = _parseOrientation(tags['Image Orientation']);
-      final quarterTurns = quarterTurnsForOrientation(orientation);
-      final shootTime = _parseExifDateTime(
-        tags['EXIF DateTimeOriginal']?.printable ??
-            tags['Image DateTime']?.printable,
-      );
-      final lat = _parseGpsCoord(
-        tags['GPS GPSLatitude'],
-        tags['GPS GPSLatitudeRef']?.printable,
-      );
-      final lng = _parseGpsCoord(
-        tags['GPS GPSLongitude'],
-        tags['GPS GPSLongitudeRef']?.printable,
-      );
-
-      return ExifMetadata(
-        orientation: orientation,
-        quarterTurns: quarterTurns,
-        shootTime: shootTime,
-        wgs84Lat: lat,
-        wgs84Lng: lng,
-      );
+      tags = await readExifFromBytes(bytes);
     } catch (_) {
       return const ExifMetadata(orientation: 1, quarterTurns: 0);
     }
+    if (tags.isEmpty) {
+      return const ExifMetadata(orientation: 1, quarterTurns: 0);
+    }
+
+    var orientation = 1;
+    var quarterTurns = 0;
+    try {
+      orientation = _parseOrientation(tags['Image Orientation']);
+      quarterTurns = quarterTurnsForOrientation(orientation);
+    } catch (_) {
+      orientation = 1;
+      quarterTurns = 0;
+    }
+
+    DateTime? shootTime;
+    try {
+      shootTime = _parseExifDateTime(
+        tags['EXIF DateTimeOriginal']?.printable ??
+            tags['Image DateTime']?.printable,
+      );
+    } catch (_) {
+      shootTime = null;
+    }
+
+    double? lat;
+    double? lng;
+    try {
+      final parsedLat = _parseGpsCoord(
+        tags['GPS GPSLatitude'],
+        tags['GPS GPSLatitudeRef']?.printable,
+      );
+      final parsedLng = _parseGpsCoord(
+        tags['GPS GPSLongitude'],
+        tags['GPS GPSLongitudeRef']?.printable,
+      );
+      if (parsedLat != null &&
+          parsedLng != null &&
+          parsedLat.isFinite &&
+          parsedLng.isFinite &&
+          parsedLat >= -90.0 &&
+          parsedLat <= 90.0 &&
+          parsedLng >= -180.0 &&
+          parsedLng <= 180.0) {
+        lat = parsedLat;
+        lng = parsedLng;
+      }
+    } catch (_) {
+      lat = null;
+      lng = null;
+    }
+
+    return ExifMetadata(
+      orientation: orientation,
+      quarterTurns: quarterTurns,
+      shootTime: shootTime,
+      wgs84Lat: lat,
+      wgs84Lng: lng,
+    );
   }
 
   /// 将 EXIF Orientation（1~8）映射为顺时针 90° 旋转次数。
@@ -101,14 +134,33 @@ class ExifHelper {
       r'^(\d{4}):(\d{2}):(\d{2})\s+(\d{2}):(\d{2}):(\d{2})$',
     ).firstMatch(raw.trim());
     if (match == null) return null;
-    return DateTime(
-      int.parse(match.group(1)!),
-      int.parse(match.group(2)!),
-      int.parse(match.group(3)!),
-      int.parse(match.group(4)!),
-      int.parse(match.group(5)!),
-      int.parse(match.group(6)!),
-    );
+    final year = int.parse(match.group(1)!);
+    final month = int.parse(match.group(2)!);
+    final day = int.parse(match.group(3)!);
+    final hour = int.parse(match.group(4)!);
+    final minute = int.parse(match.group(5)!);
+    final second = int.parse(match.group(6)!);
+
+    if (year < 1970 ||
+        year > 2100 ||
+        month < 1 ||
+        month > 12 ||
+        day < 1 ||
+        day > 31 ||
+        hour < 0 ||
+        hour > 23 ||
+        minute < 0 ||
+        minute > 59 ||
+        second < 0 ||
+        second > 59) {
+      return null;
+    }
+
+    final dt = DateTime(year, month, day, hour, minute, second);
+    if (dt.year != year || dt.month != month || dt.day != day) {
+      return null;
+    }
+    return dt;
   }
 
   static double? _parseGpsCoord(IfdTag? coordTag, String? ref) {

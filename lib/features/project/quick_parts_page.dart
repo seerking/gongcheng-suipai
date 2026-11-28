@@ -175,9 +175,32 @@ class _QuickPartsPageState extends ConsumerState<QuickPartsPage> {
                           IconButton(
                             tooltip: '删除',
                             icon: const Icon(Icons.delete_outline),
-                            onPressed: () => ref
-                                .read(quickPartsServiceProvider)
-                                .deletePart(part.id),
+                            onPressed: () async {
+                              final confirmed = await showDialog<bool>(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: const Text('删除常用部位？'),
+                                  content: Text('确定删除「${part.partName}」吗？'),
+                                  actions: <Widget>[
+                                    TextButton(
+                                      onPressed: () =>
+                                          Navigator.of(ctx).pop(false),
+                                      child: const Text('取消'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () =>
+                                          Navigator.of(ctx).pop(true),
+                                      child: const Text('删除'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (confirmed == true) {
+                                await ref
+                                    .read(quickPartsServiceProvider)
+                                    .deletePart(part.id);
+                              }
+                            },
                           ),
                         ],
                       ),

@@ -55,10 +55,17 @@ class CameraControllerManager {
   /// 切换前后摄像头。
   Future<void> switchCamera() async {
     if (_cameras.length < 2 || _isInitializing || _isDisposed) return;
+    final prevIndex = _selectedCameraIndex;
     _selectedCameraIndex = (_selectedCameraIndex + 1) % _cameras.length;
     _isInitializing = true;
     try {
       await _createAndInitController(_cameras[_selectedCameraIndex]);
+    } catch (_) {
+      _selectedCameraIndex = prevIndex;
+      try {
+        await _createAndInitController(_cameras[prevIndex]);
+      } catch (_) {}
+      rethrow;
     } finally {
       _isInitializing = false;
     }
@@ -71,14 +78,16 @@ class CameraControllerManager {
       FlashMode.always => FlashMode.off,
       _ => FlashMode.auto,
     };
-    _flashMode = next;
     final ctrl = _controller;
     if (ctrl != null && ctrl.value.isInitialized) {
       try {
         await ctrl.setFlashMode(next);
+        _flashMode = next;
       } catch (_) {
-        // 前置摄像头或无闪光灯设备忽略
+        // 前置摄像头或无闪光灯设备保持原状态，避免 UI 与硬件状态不一致
       }
+    } else {
+      _flashMode = next;
     }
     return _flashMode;
   }
@@ -162,7 +171,12 @@ class CameraControllerManager {
       imageFormatGroup: ImageFormatGroup.jpeg,
     );
 
-    await next.initialize();
+    try {
+      await next.initialize();
+    } catch (_) {
+      await next.dispose();
+      rethrow;
+    }
     if (_isDisposed) {
       await next.dispose();
       return;

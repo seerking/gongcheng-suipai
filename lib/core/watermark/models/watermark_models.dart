@@ -376,11 +376,34 @@ class WatermarkTemplateConfig {
     required this.landscapeLayout,
     required this.logoConfig,
     required this.fields,
+    this.sourcePresetId,
   });
 
   static const int supportedSchemaVersion = 1;
 
+  /// 校验 `shoot_time` 自定义时间格式串是否合法。
+  static bool isValidTimeFormat(String? pattern) {
+    if (pattern == null || pattern.trim().isEmpty) return true;
+    final quoteCount = "'".allMatches(pattern).length;
+    if (quoteCount.isOdd) return false;
+    final stripped = pattern.replaceAll(RegExp(r"'[^']*'"), '');
+    if (!RegExp(r'[yMdHhmsEaSkKwWDFg]').hasMatch(stripped)) return false;
+    try {
+      final out = DateFormat(pattern).format(DateTime(2026, 1, 1, 12, 0, 0));
+      return out.trim().isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
   factory WatermarkTemplateConfig.fromJson(Map<String, dynamic> json) {
+    final schemaVersion = _asInt(json['schemaVersion'], supportedSchemaVersion);
+    if (schemaVersion < 1 || schemaVersion > supportedSchemaVersion) {
+      throw FormatException(
+        '不支持的模板 schemaVersion: $schemaVersion（当前支持 1~$supportedSchemaVersion）',
+      );
+    }
+
     final rawFields = json['fields'];
     final parsedFields = <WatermarkField>[];
     if (rawFields is List) {
@@ -395,8 +418,14 @@ class WatermarkTemplateConfig {
       }
     }
 
+    final rawSourcePresetId = json['sourcePresetId'];
+    final sourcePresetId =
+        rawSourcePresetId is String && rawSourcePresetId.trim().isNotEmpty
+            ? rawSourcePresetId.trim()
+            : null;
+
     return WatermarkTemplateConfig(
-      schemaVersion: _asInt(json['schemaVersion'], supportedSchemaVersion),
+      schemaVersion: schemaVersion,
       baseShortSide: _asDouble(json['baseShortSide'], 1080.0).clamp(360.0, 2160.0),
       style: WatermarkStyle.fromJson(_asMap(json['style'])),
       portraitLayout: WatermarkLayout.fromJson(
@@ -409,6 +438,7 @@ class WatermarkTemplateConfig {
       ),
       logoConfig: WatermarkLogoConfig.fromJson(_asMap(json['logoConfig'])),
       fields: parsedFields,
+      sourcePresetId: sourcePresetId,
     );
   }
 
@@ -427,6 +457,7 @@ class WatermarkTemplateConfig {
   final WatermarkLayout landscapeLayout;
   final WatermarkLogoConfig logoConfig;
   final List<WatermarkField> fields;
+  final String? sourcePresetId;
 
   WatermarkLayout layoutForOrientation({required bool isLandscape}) {
     return isLandscape ? landscapeLayout : portraitLayout;
@@ -440,6 +471,7 @@ class WatermarkTemplateConfig {
     WatermarkLayout? landscapeLayout,
     WatermarkLogoConfig? logoConfig,
     List<WatermarkField>? fields,
+    String? sourcePresetId,
   }) {
     return WatermarkTemplateConfig(
       schemaVersion: schemaVersion ?? this.schemaVersion,
@@ -449,6 +481,7 @@ class WatermarkTemplateConfig {
       landscapeLayout: landscapeLayout ?? this.landscapeLayout,
       logoConfig: logoConfig ?? this.logoConfig,
       fields: fields ?? this.fields,
+      sourcePresetId: sourcePresetId ?? this.sourcePresetId,
     );
   }
 
@@ -460,6 +493,7 @@ class WatermarkTemplateConfig {
         'landscapeLayout': landscapeLayout.toJson(),
         'logoConfig': logoConfig.toJson(),
         'fields': fields.map((f) => f.toJson()).toList(growable: false),
+        if (sourcePresetId != null) 'sourcePresetId': sourcePresetId,
       };
 
   String toJsonString() => jsonEncode(toJson());
@@ -554,7 +588,14 @@ class WatermarkRenderContext {
             (field.timeFormat != null && field.timeFormat!.isNotEmpty)
                 ? field.timeFormat!
                 : 'yyyy-MM-dd HH:mm:ss';
-        return DateFormat(pattern).format(shootTime);
+        if (!WatermarkTemplateConfig.isValidTimeFormat(pattern)) {
+          return DateFormat('yyyy-MM-dd HH:mm:ss').format(shootTime);
+        }
+        try {
+          final formatted = DateFormat(pattern).format(shootTime);
+          if (formatted.trim().isNotEmpty) return formatted;
+        } catch (_) {}
+        return DateFormat('yyyy-MM-dd HH:mm:ss').format(shootTime);
       case WatermarkFieldKey.address:
         if (address.trim().isEmpty) {
           return locationSource == 'failed' ? '定位失败' : '';

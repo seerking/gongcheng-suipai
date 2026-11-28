@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -32,16 +34,82 @@ class _AppUpdateDialog extends ConsumerStatefulWidget {
   ConsumerState<_AppUpdateDialog> createState() => _AppUpdateDialogState();
 }
 
-class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog> {
+class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog>
+    with WidgetsBindingObserver {
   bool _downloading = false;
   double _progress = 0.0;
   int _receivedBytes = 0;
   int _totalBytes = 0;
   String? _statusError;
   bool _needsInstallPermission = false;
+  String? _downloadedApkPath;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _needsInstallPermission &&
+        _downloadedApkPath != null) {
+      _recheckPermissionAndInstall();
+    }
+  }
+
+  Future<void> _recheckPermissionAndInstall() async {
+    final apkPath = _downloadedApkPath;
+    if (apkPath == null) return;
+    final updater = ref.read(appUpdateServiceProvider);
+    final canInstall = await updater.canRequestPackageInstalls();
+    if (!mounted || !canInstall) return;
+
+    setState(() {
+      _needsInstallPermission = false;
+      _statusError = null;
+    });
+    try {
+      await updater.installApk(apkPath);
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _statusError = '拉起安装失败：$e';
+      });
+    }
+  }
 
   Future<void> _startDownloadAndInstall() async {
     if (_downloading) return;
+    final updater = ref.read(appUpdateServiceProvider);
+
+    // 若已下载完成且文件仍存在，直接检查权限并安装，避免重复下载
+    final existingPath = _downloadedApkPath;
+    if (existingPath != null && await File(existingPath).exists()) {
+      final canInstall = await updater.canRequestPackageInstalls();
+      if (!canInstall) {
+        if (!mounted) return;
+        setState(() {
+          _needsInstallPermission = true;
+          _statusError = '安装包已就绪，请先在系统设置中允许「工程记录」安装未知应用，授权后返回将自动继续安装。';
+        });
+        return;
+      }
+      await updater.installApk(existingPath);
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
+
     setState(() {
       _downloading = true;
       _progress = 0.0;
@@ -51,7 +119,6 @@ class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog> {
       _needsInstallPermission = false;
     });
 
-    final updater = ref.read(appUpdateServiceProvider);
     try {
       final apkPath = await updater.downloadApk(
         release: widget.release,
@@ -64,6 +131,7 @@ class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog> {
           });
         },
       );
+      _downloadedApkPath = apkPath;
 
       final canInstall = await updater.canRequestPackageInstalls();
       if (!canInstall) {
@@ -71,7 +139,7 @@ class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog> {
         setState(() {
           _downloading = false;
           _needsInstallPermission = true;
-          _statusError = '安装包已下载完成，请先在系统设置中允许「工程记录」安装未知应用，然后再次点击立即更新。';
+          _statusError = '安装包已下载完成，请先在系统设置中允许「工程记录」安装未知应用，授权后返回将自动继续安装。';
         });
         return;
       }

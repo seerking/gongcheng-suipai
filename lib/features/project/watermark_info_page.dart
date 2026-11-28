@@ -71,12 +71,23 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
   bool _loaded = false;
   bool _saving = false;
   bool _fetchingGps = false;
+  String _initialSnapshot = '';
 
   @override
   void initState() {
     super.initState();
     _loadInitialData();
   }
+
+  String _currentSnapshot() {
+    return '${_nameController.text}|${_addressController.text}|'
+        '${_latController.text}|${_lngController.text}|'
+        '${_clientController.text}|${_contractorController.text}|'
+        '${_supervisorController.text}|${_managerController.text}|'
+        '$_logoPath|$_clearLogo|$_showWeather|$_showCoordinates|$_useCustomCoords';
+  }
+
+  bool get _isDirty => _loaded && _currentSnapshot() != _initialSnapshot;
 
   @override
   void dispose() {
@@ -123,6 +134,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
         _lngController.text = settings.customLng!.toStringAsFixed(6);
       }
       _loaded = true;
+      _initialSnapshot = _currentSnapshot();
     });
   }
 
@@ -179,6 +191,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       if (!mounted) return;
       if (loc.wgs84Lat != null && loc.wgs84Lng != null) {
         setState(() {
+          _useCustomCoords = true;
           _latController.text = loc.wgs84Lat!.toStringAsFixed(6);
           _lngController.text = loc.wgs84Lng!.toStringAsFixed(6);
           if (_addressController.text.trim().isEmpty &&
@@ -188,7 +201,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
           }
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已获取当前 GPS 经纬度并填入')),
+          const SnackBar(content: Text('已获取当前 GPS 经纬度并开启自定义坐标')),
         );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -235,11 +248,20 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
 
     final parsedLat = double.tryParse(_latController.text.trim());
     final parsedLng = double.tryParse(_lngController.text.trim());
+    final isLatValid = parsedLat != null &&
+        parsedLat.isFinite &&
+        parsedLat >= -90.0 &&
+        parsedLat <= 90.0;
+    final isLngValid = parsedLng != null &&
+        parsedLng.isFinite &&
+        parsedLng >= -180.0 &&
+        parsedLng <= 180.0;
+
     if (_showCoordinates &&
         _useCustomCoords &&
-        (parsedLat == null || parsedLng == null)) {
+        (!isLatValid || !isLngValid)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已开启自定义经纬度，请输入有效的数字纬度与经度')),
+        const SnackBar(content: Text('请输入合法经纬度：纬度 [-90, 90]，经度 [-180, 180]')),
       );
       return;
     }
@@ -283,11 +305,9 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
               showWeather: _showWeather,
               showCoordinates: _showCoordinates,
               useCustomCoordinates: _useCustomCoords,
-              customLat: parsedLat,
-              customLng: parsedLng,
-              clearCustomCoords: !_useCustomCoords &&
-                  parsedLat == null &&
-                  parsedLng == null,
+              customLat: isLatValid ? parsedLat : null,
+              customLng: isLngValid ? parsedLng : null,
+              clearCustomCoords: !_useCustomCoords && (!isLatValid || !isLngValid),
             ),
           );
 
@@ -295,6 +315,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       setState(() {
         _logoPath = _activeProject?.logoPath;
         _clearLogo = false;
+        _initialSnapshot = _currentSnapshot();
       });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('水印信息已保存，回到拍照页即刻生效')),
@@ -338,6 +359,30 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
     );
   }
 
+  Future<void> _confirmDiscardAndPop() async {
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('放弃未保存的修改？'),
+        content: const Text('当前水印设置尚未保存，返回将丢失本次修改。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('继续编辑'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('放弃修改'),
+          ),
+        ],
+      ),
+    );
+    if (discard == true && mounted) {
+      setState(() => _initialSnapshot = _currentSnapshot());
+      Navigator.of(context).pop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_loaded) {
@@ -351,7 +396,14 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
         _logoPath!.isNotEmpty &&
         File(_logoPath!).existsSync();
 
-    return Scaffold(
+    return PopScope(
+      canPop: !_isDirty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _confirmDiscardAndPop();
+        }
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: const Text('水印设置'),
         actions: <Widget>[
@@ -684,6 +736,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
           ),
           const SizedBox(height: 24),
         ],
+      ),
       ),
     );
   }
