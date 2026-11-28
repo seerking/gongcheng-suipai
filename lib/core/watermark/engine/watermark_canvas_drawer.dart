@@ -112,43 +112,90 @@ class WatermarkCanvasDrawer {
     }
 
     // 2. 排版正文每一行（长文本按 maxWidth 自动折行并动态撑开底板高度）
-    final bodyParagraphs = <ui.Paragraph>[];
-    var bodyContentHeight = 0.0;
+    //    施工单位 / 监理单位作为重点项：采用与工程名称同款通栏蓝色背景条 + 纯白加粗略大字号。
+    final hdrColor = _applyOpacity(style.headerColor, layout.opacity);
+    final enableUnitBand = hdrColor.a > 0;
+    final unitFontSize = baseFontSize * 1.12;
     final logoInFooter = hasLogo && !logoInHeader;
     final bodyTextWidth = logoInFooter
         ? math.max(40.0, innerMaxWidth - logoSize - logoGap)
         : innerMaxWidth;
 
+    final runs = <({bool isHighlight, List<ui.Paragraph> paragraphs})>[];
+
     for (final field in bodyFields) {
       final rawValue = context.resolveFieldValue(field).trim();
       if (rawValue.isEmpty) continue;
+
+      final isUnitField = field.fieldKey == 'contractor_unit' ||
+          field.fieldKey == 'supervisor_unit';
+      final isHighlight = enableUnitBand && isUnitField;
 
       final labelPrefix =
           field.label.trim().isEmpty ? '' : '${field.label.trim()}：';
       final paragraph = _buildLabelValueParagraph(
         label: labelPrefix,
         value: rawValue,
-        labelColor: _applyOpacity(style.accentColor, layout.opacity),
+        labelColor: _applyOpacity(
+          isHighlight ? style.textColor : style.accentColor,
+          layout.opacity,
+        ),
         valueColor: _applyOpacity(style.textColor, layout.opacity),
-        fontSize: baseFontSize,
-        fontWeight: style.fontWeight,
+        fontSize: isHighlight ? unitFontSize : baseFontSize,
+        fontWeight: isHighlight ? ui.FontWeight.w600 : style.fontWeight,
         lineHeight: style.lineSpacing,
         shadows: shadows,
         maxWidth: bodyTextWidth,
       );
-      bodyParagraphs.add(paragraph);
-      bodyContentHeight += paragraph.height;
+
+      if (runs.isNotEmpty && runs.last.isHighlight == isHighlight) {
+        runs.last.paragraphs.add(paragraph);
+      } else {
+        runs.add((isHighlight: isHighlight, paragraphs: <ui.Paragraph>[paragraph]));
+      }
     }
 
-    if (bodyParagraphs.length > 1) {
-      bodyContentHeight += rowGap * (bodyParagraphs.length - 1);
+    final unitBandPad = padding * 0.62;
+    final innerRunPad = padding * 0.68;
+    var bodySectionHeight = 0.0;
+    final runMetrics = <({
+      bool isHighlight,
+      List<ui.Paragraph> paragraphs,
+      double topPad,
+      double bottomPad,
+      double height,
+    })>[];
+
+    for (var i = 0; i < runs.length; i++) {
+      final run = runs[i];
+      var textH = 0.0;
+      for (final p in run.paragraphs) {
+        textH += p.height;
+      }
+      if (run.paragraphs.length > 1) {
+        textH += rowGap * (run.paragraphs.length - 1);
+      }
+      final topPad = run.isHighlight
+          ? unitBandPad
+          : (i == 0 ? padding : innerRunPad);
+      final bottomPad = run.isHighlight
+          ? unitBandPad
+          : (i == runs.length - 1 ? padding : innerRunPad);
+      final h = textH + topPad + bottomPad;
+      runMetrics.add((
+        isHighlight: run.isHighlight,
+        paragraphs: run.paragraphs,
+        topPad: topPad,
+        bottomPad: bottomPad,
+        height: h,
+      ));
+      bodySectionHeight += h;
     }
+
     if (logoInFooter) {
-      bodyContentHeight = math.max(bodyContentHeight, logoSize);
+      bodySectionHeight = math.max(bodySectionHeight, logoSize + padding * 2);
     }
 
-    final bodySectionHeight =
-        bodyParagraphs.isEmpty && !logoInFooter ? 0.0 : bodyContentHeight + padding * 2;
     final totalHeight = math.min(
       canvasSize.height,
       headerHeight + bodySectionHeight,
@@ -181,20 +228,17 @@ class WatermarkCanvasDrawer {
       canvas.drawRRect(panelRRect, bgPaint);
     }
 
-    if (headerHeight > 0) {
-      final hdrColor = _applyOpacity(style.headerColor, layout.opacity);
-      if (hdrColor.a > 0) {
-        canvas.save();
-        canvas.clipRRect(panelRRect);
-        final headerRect = ui.Rect.fromLTWH(
-          panelRect.left,
-          panelRect.top,
-          panelRect.width,
-          headerHeight,
-        );
-        canvas.drawRect(headerRect, ui.Paint()..color = hdrColor);
-        canvas.restore();
-      }
+    if (headerHeight > 0 && hdrColor.a > 0) {
+      canvas.save();
+      canvas.clipRRect(panelRRect);
+      final headerRect = ui.Rect.fromLTWH(
+        panelRect.left,
+        panelRect.top,
+        panelRect.width,
+        headerHeight,
+      );
+      canvas.drawRect(headerRect, ui.Paint()..color = hdrColor);
+      canvas.restore();
     }
 
     // 5. 绘制标题文字与顶部 LOGO
@@ -223,9 +267,8 @@ class WatermarkCanvasDrawer {
       }
     }
 
-    // 6. 绘制正文行与底部 LOGO
-    if (bodyParagraphs.isNotEmpty || logoInFooter) {
-      final bodyTop = panelRect.top + headerHeight + padding;
+    // 6. 绘制正文行（含施工/监理单位通栏蓝色重点条）与底部 LOGO
+    if (runMetrics.isNotEmpty || logoInFooter) {
       final isLogoBottomLeft = logoInFooter &&
           config.logoConfig.position == WatermarkLogoPosition.bottomLeft;
       final isLogoBottomRight = logoInFooter &&
@@ -233,10 +276,28 @@ class WatermarkCanvasDrawer {
 
       final textLeft =
           panelRect.left + padding + (isLogoBottomLeft ? logoSize + logoGap : 0.0);
-      var cursorY = bodyTop;
-      for (final paragraph in bodyParagraphs) {
-        canvas.drawParagraph(paragraph, ui.Offset(textLeft, cursorY));
-        cursorY += paragraph.height + rowGap;
+      var sectionTop = panelRect.top + headerHeight;
+
+      for (final run in runMetrics) {
+        if (run.isHighlight && hdrColor.a > 0) {
+          canvas.save();
+          canvas.clipRRect(panelRRect);
+          final bandRect = ui.Rect.fromLTWH(
+            panelRect.left,
+            sectionTop,
+            panelRect.width,
+            run.height,
+          );
+          canvas.drawRect(bandRect, ui.Paint()..color = hdrColor);
+          canvas.restore();
+        }
+
+        var cursorY = sectionTop + run.topPad;
+        for (final paragraph in run.paragraphs) {
+          canvas.drawParagraph(paragraph, ui.Offset(textLeft, cursorY));
+          cursorY += paragraph.height + rowGap;
+        }
+        sectionTop += run.height;
       }
 
       if (logoInFooter) {
