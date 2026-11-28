@@ -777,6 +777,18 @@ class _CameraPageState extends ConsumerState<CameraPage>
                           ),
                   ),
 
+                  // 一键焦距快捷切换条（单手单指即可快速切换 0.6x / 1x / 2x / 3x / 5x）
+                  if (_cameraManager.isReady &&
+                      _cameraManager.maxZoom > _cameraManager.minZoom + 0.1)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: _quickBarExpanded ? 148 : 54,
+                      child: Center(
+                        child: _buildZoomPresetBar(),
+                      ),
+                    ),
+
                   // 悬浮可展开「施工部位 / 备注快捷条」
                   Positioned(
                     left: 12,
@@ -1053,6 +1065,96 @@ class _CameraPageState extends ConsumerState<CameraPage>
           ),
         );
       },
+    );
+  }
+
+  List<double> _computeZoomPresets() {
+    final minZ = _cameraManager.minZoom;
+    final maxZ = _cameraManager.maxZoom;
+    final presets = <double>[];
+
+    if (minZ <= 0.85) {
+      presets.add(double.parse(minZ.toStringAsFixed(1)));
+    }
+    for (final candidate in const <double>[1.0, 2.0, 3.0, 5.0]) {
+      if (candidate >= minZ - 0.05 && candidate <= maxZ + 0.05) {
+        final clamped = candidate.clamp(minZ, maxZ);
+        if (presets.every((p) => (p - clamped).abs() >= 0.2)) {
+          presets.add(clamped);
+        }
+      }
+    }
+    if (presets.isEmpty) {
+      presets.add(minZ);
+    }
+    return presets;
+  }
+
+  String _formatZoomLabel(double zoom, bool isSelected) {
+    final display = isSelected ? _cameraManager.currentZoom : zoom;
+    if ((display - display.round()).abs() < 0.05) {
+      return '${display.round()}x';
+    }
+    return '${display.toStringAsFixed(1)}x';
+  }
+
+  Widget _buildZoomPresetBar() {
+    final presets = _computeZoomPresets();
+    final current = _cameraManager.currentZoom;
+
+    // 找出距离当前倍率最近的预设按钮作为高亮项
+    var activeIndex = 0;
+    var bestDiff = double.infinity;
+    for (var i = 0; i < presets.length; i++) {
+      final diff = (presets[i] - current).abs();
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        activeIndex = i;
+      }
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Colors.white24),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          for (var i = 0; i < presets.length; i++)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 3),
+              child: GestureDetector(
+                onTap: () async {
+                  await _cameraManager.setZoomLevel(presets[i]);
+                  if (mounted) setState(() {});
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  width: i == activeIndex ? 38 : 32,
+                  height: i == activeIndex ? 38 : 32,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: i == activeIndex
+                        ? Colors.amberAccent
+                        : Colors.white.withValues(alpha: 0.16),
+                  ),
+                  child: Text(
+                    _formatZoomLabel(presets[i], i == activeIndex),
+                    style: TextStyle(
+                      color: i == activeIndex ? Colors.black : Colors.white,
+                      fontSize: i == activeIndex ? 12 : 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
