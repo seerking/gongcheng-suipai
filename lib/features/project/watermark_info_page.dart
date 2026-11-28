@@ -75,6 +75,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
   Project? _activeProject;
   String? _logoPath;
   bool _clearLogo = false;
+  bool _showCoordinates = true;
   bool _useCustomCoords = false;
   bool _loaded = false;
   bool _saving = false;
@@ -124,6 +125,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       _managerController.text = current?.manager ?? '';
       _logoPath = current?.logoPath;
       _weatherController.text = settings.weatherText;
+      _showCoordinates = settings.showCoordinates;
       _useCustomCoords = settings.useCustomCoordinates;
       if (settings.customLat != null) {
         _latController.text = settings.customLat!.toStringAsFixed(6);
@@ -260,7 +262,9 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
 
     final parsedLat = double.tryParse(_latController.text.trim());
     final parsedLng = double.tryParse(_lngController.text.trim());
-    if (_useCustomCoords && (parsedLat == null || parsedLng == null)) {
+    if (_showCoordinates &&
+        _useCustomCoords &&
+        (parsedLat == null || parsedLng == null)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('已开启自定义经纬度，请输入有效的数字纬度与经度')),
       );
@@ -304,6 +308,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       await ref.read(appSettingsProvider.notifier).updateSettings(
             curSettings.copyWith(
               weatherText: _weatherController.text.trim(),
+              showCoordinates: _showCoordinates,
               useCustomCoordinates: _useCustomCoords,
               customLat: parsedLat,
               customLng: parsedLng,
@@ -554,57 +559,69 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
                 children: <Widget>[
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('自定义经纬度'),
-                    subtitle: const Text('关闭时自动跟随实时 GPS，开启后使用下方填写的经纬度'),
-                    value: _useCustomCoords,
+                    title: const Text('在水印中显示经纬度'),
+                    subtitle: const Text('关闭后水印将完全隐藏经纬度行'),
+                    value: _showCoordinates,
                     onChanged: (v) {
-                      setState(() => _useCustomCoords = v);
+                      setState(() => _showCoordinates = v);
                     },
                   ),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: TextField(
-                          controller: _latController,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                            signed: true,
-                          ),
-                          decoration: const InputDecoration(
-                            labelText: '纬度 (Lat)',
-                            hintText: '如 34.341568',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: _lngController,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                            signed: true,
-                          ),
-                          decoration: const InputDecoration(
-                            labelText: '经度 (Lng)',
-                            hintText: '如 108.940175',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton.icon(
-                      onPressed: _fetchingGps ? null : _fillCurrentGps,
-                      icon: const Icon(Icons.my_location, size: 16),
-                      label: Text(_fetchingGps ? '定位中...' : '填入当前 GPS 坐标'),
+                  if (_showCoordinates) ...<Widget>[
+                    const Divider(height: 12),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('自定义经纬度'),
+                      subtitle: const Text('关闭时自动跟随实时 GPS，开启后使用下方填写的经纬度'),
+                      value: _useCustomCoords,
+                      onChanged: (v) {
+                        setState(() => _useCustomCoords = v);
+                      },
                     ),
-                  ),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: TextField(
+                            controller: _latController,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                              signed: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: '纬度 (Lat)',
+                              hintText: '如 34.341568',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: _lngController,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                              signed: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: '经度 (Lng)',
+                              hintText: '如 108.940175',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: _fetchingGps ? null : _fillCurrentGps,
+                        icon: const Icon(Icons.my_location, size: 16),
+                        label: Text(_fetchingGps ? '定位中...' : '填入当前 GPS 坐标'),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

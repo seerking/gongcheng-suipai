@@ -286,6 +286,18 @@ class _CameraPageState extends ConsumerState<CameraPage>
       }
     }
 
+    if (!settings.showCoordinates) {
+      return LocationResult(
+        wgs84Lat: null,
+        wgs84Lng: null,
+        addressText: base.addressText,
+        locationSource: base.locationSource,
+        permissionDenied: base.permissionDenied,
+        serviceDisabled: base.serviceDisabled,
+        failureReason: base.failureReason,
+      );
+    }
+
     if (settings.useCustomCoordinates &&
         settings.customLat != null &&
         settings.customLng != null) {
@@ -359,18 +371,28 @@ class _CameraPageState extends ConsumerState<CameraPage>
       }
 
       final settings = ref.read(appSettingsProvider);
-      final finalLoc = (settings.useCustomCoordinates &&
-              settings.customLat != null &&
-              settings.customLng != null)
-          ? LocationResult(
-              wgs84Lat: settings.customLat,
-              wgs84Lng: settings.customLng,
-              addressText: loc.addressText,
-              locationSource: loc.locationSource == LocationSourceType.failed
-                  ? LocationSourceType.projectPreset
-                  : loc.locationSource,
-            )
-          : loc;
+      final LocationResult finalLoc;
+      if (!settings.showCoordinates) {
+        finalLoc = LocationResult(
+          wgs84Lat: null,
+          wgs84Lng: null,
+          addressText: loc.addressText,
+          locationSource: loc.locationSource,
+        );
+      } else if (settings.useCustomCoordinates &&
+          settings.customLat != null &&
+          settings.customLng != null) {
+        finalLoc = LocationResult(
+          wgs84Lat: settings.customLat,
+          wgs84Lng: settings.customLng,
+          addressText: loc.addressText,
+          locationSource: loc.locationSource == LocationSourceType.failed
+              ? LocationSourceType.projectPreset
+              : loc.locationSource,
+        );
+      } else {
+        finalLoc = loc;
+      }
 
       // 3. 执行原图落盘 -> 快照 -> 4:3 裁切与四向自动矫正离屏合成 -> 入库 -> 相册双保险
       final result = await ref.read(photoCapturePipelineProvider).processPhoto(

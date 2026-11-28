@@ -123,20 +123,28 @@ jobs:
           printf "%s\n" "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
 
-          SSH_OPTS="-i ~/.ssh/deploy_key -p ${PORT} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
-          SCP_OPTS="-i ~/.ssh/deploy_key -P ${PORT} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          SSH_OPTS="-i ~/.ssh/deploy_key -p ${PORT} -o ConnectTimeout=25 -o ServerAliveInterval=15 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          SCP_OPTS="-i ~/.ssh/deploy_key -P ${PORT} -o ConnectTimeout=25 -o ServerAliveInterval=15 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
 
-          ssh ${SSH_OPTS} "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p '${DEPLOY_TARGET_DIR}'"
-          scp ${SCP_OPTS} "${APK_NAME}" "${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_TARGET_DIR}/${APK_NAME}.tmp"
-          scp ${SCP_OPTS} "latest.json" "${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_TARGET_DIR}/latest.json.tmp"
-
-          ssh ${SSH_OPTS} "${DEPLOY_USER}@${DEPLOY_HOST}" "
-            set -e
-            cd '${DEPLOY_TARGET_DIR}'
-            mv -f '${APK_NAME}.tmp' '${APK_NAME}'
-            mv -f 'latest.json.tmp' 'latest.json'
-            ln -sfn '${APK_NAME}' 'latest.apk'
-            ls -1t gongcheng-suipai-v*-arm64.apk | tail -n +4 | xargs -r rm -f
-          "
+          for attempt in 1 2 3; do
+            echo "SCP deploy attempt ${attempt}/3..."
+            if ssh ${SSH_OPTS} "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p '${DEPLOY_TARGET_DIR}'" \
+              && scp ${SCP_OPTS} "${APK_NAME}" "${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_TARGET_DIR}/${APK_NAME}.tmp" \
+              && scp ${SCP_OPTS} "latest.json" "${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_TARGET_DIR}/latest.json.tmp" \
+              && ssh ${SSH_OPTS} "${DEPLOY_USER}@${DEPLOY_HOST}" "
+                set -e
+                cd '${DEPLOY_TARGET_DIR}'
+                mv -f '${APK_NAME}.tmp' '${APK_NAME}'
+                mv -f 'latest.json.tmp' 'latest.json'
+                ln -sfn '${APK_NAME}' 'latest.apk'
+                ls -1t gongcheng-suipai-v*-arm64.apk | tail -n +4 | xargs -r rm -f
+              "; then
+              rm -f ~/.ssh/deploy_key
+              echo "Successfully deployed ${APK_NAME} and latest.json to ${DEPLOY_HOST}:${DEPLOY_TARGET_DIR}"
+              exit 0
+            fi
+            echo "Attempt ${attempt} failed; retrying in 10s..."
+            sleep 10
+          done
           rm -f ~/.ssh/deploy_key
-          echo "Successfully deployed ${APK_NAME} and latest.json to ${DEPLOY_HOST}:${DEPLOY_TARGET_DIR}"
+          exit 1

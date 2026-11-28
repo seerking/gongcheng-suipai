@@ -565,7 +565,7 @@ class WatermarkRenderContext {
         return address;
       case WatermarkFieldKey.coordinates:
         if (wgs84Lat == null || wgs84Lng == null) {
-          return locationSource == 'failed' ? '未获取经纬度' : '';
+          return '';
         }
         final latDir = wgs84Lat! >= 0 ? 'N' : 'S';
         final lngDir = wgs84Lng! >= 0 ? 'E' : 'W';

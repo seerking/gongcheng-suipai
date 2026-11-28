@@ -20,6 +20,7 @@ class AppSettingsModel {
     this.autoSyncToGallery = true,
     this.exportNamingPattern = '{date}_{project}_{part}_{seq}',
     this.weatherText = '',
+    this.showCoordinates = true,
     this.useCustomCoordinates = false,
     this.customLat,
     this.customLng,
@@ -37,6 +38,7 @@ class AppSettingsModel {
       exportNamingPattern: json['exportNamingPattern'] as String? ??
           '{date}_{project}_{part}_{seq}',
       weatherText: json['weatherText'] as String? ?? '',
+      showCoordinates: json['showCoordinates'] as bool? ?? true,
       useCustomCoordinates: json['useCustomCoordinates'] as bool? ?? false,
       customLat: (json['customLat'] as num?)?.toDouble(),
       customLng: (json['customLng'] as num?)?.toDouble(),
@@ -48,6 +50,7 @@ class AppSettingsModel {
   final bool autoSyncToGallery;
   final String exportNamingPattern;
   final String weatherText;
+  final bool showCoordinates;
   final bool useCustomCoordinates;
   final double? customLat;
   final double? customLng;
@@ -58,6 +61,7 @@ class AppSettingsModel {
     bool? autoSyncToGallery,
     String? exportNamingPattern,
     String? weatherText,
+    bool? showCoordinates,
     bool? useCustomCoordinates,
     double? customLat,
     double? customLng,
@@ -69,6 +73,7 @@ class AppSettingsModel {
       autoSyncToGallery: autoSyncToGallery ?? this.autoSyncToGallery,
       exportNamingPattern: exportNamingPattern ?? this.exportNamingPattern,
       weatherText: weatherText ?? this.weatherText,
+      showCoordinates: showCoordinates ?? this.showCoordinates,
       useCustomCoordinates: useCustomCoordinates ?? this.useCustomCoordinates,
       customLat: clearCustomCoords ? null : (customLat ?? this.customLat),
       customLng: clearCustomCoords ? null : (customLng ?? this.customLng),
@@ -81,6 +86,7 @@ class AppSettingsModel {
         'autoSyncToGallery': autoSyncToGallery,
         'exportNamingPattern': exportNamingPattern,
         'weatherText': weatherText,
+        'showCoordinates': showCoordinates,
         'useCustomCoordinates': useCustomCoordinates,
         'customLat': customLat,
         'customLng': customLng,
