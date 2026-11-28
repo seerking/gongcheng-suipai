@@ -38,19 +38,27 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
   WatermarkLayout? _layoutAtGestureStart;
 
   static const List<String> _bgColorPresets = <String>[
-    '#99000000',
-    '#B3102030',
-    '#801A237E',
-    '#99004D40',
+    '#FF000000',
+    '#FF102030',
+    '#FF1A237E',
+    '#FF004D40',
+    '#FF1565C0',
+    '#FFBF360C',
+    '#FF455A64',
+    '#FFE0E0E0',
+    '#FFFFFFFF',
     '#00000000',
   ];
 
   static const List<String> _headerColorPresets = <String>[
-    '#E61565C0',
-    '#F20D47A1',
-    '#E600695C',
-    '#E6BF360C',
-    '#E637474F',
+    '#FF1565C0',
+    '#FF0D47A1',
+    '#FF00695C',
+    '#FFBF360C',
+    '#FFB71C1C',
+    '#FF37474F',
+    '#FF000000',
+    '#FFFFFFFF',
     '#00000000',
   ];
 
@@ -58,6 +66,17 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
     '#FFFFFFFF',
     '#FFFFF59D',
     '#FFE0F7FA',
+    '#FF424242',
+    '#FF212121',
+  ];
+
+  static const List<String> _accentColorPresets = <String>[
+    '#FFFFCA28',
+    '#FFFFFFFF',
+    '#FF80CBC4',
+    '#FF1565C0',
+    '#FFBF360C',
+    '#FF424242',
     '#FF212121',
   ];
 
@@ -671,49 +690,173 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
     }
   }
 
+  Widget _buildStyleSectionHeader(String title) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 3,
+            height: 15,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.primary,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            title,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildStyleTab() {
     final style = _workingConfig.style;
     final layout = _activeLayout;
+    final bgOpacity = style.backgroundColor.a.clamp(0.0, 1.0);
+    final headerOpacity = style.headerColor.a.clamp(0.0, 1.0);
 
     return ListView(
       padding: const EdgeInsets.all(14),
       children: <Widget>[
-        const Text('底板颜色'),
+        // 1. 内容段样式（背景色、背景透明度、正文文字色、标签色）
+        _buildStyleSectionHeader('内容段（施工部位、时间、地点、备注等）'),
+        const Text('内容段背景颜色'),
         const SizedBox(height: 6),
         _buildColorRow(
           presets: _bgColorPresets,
           selectedHex: style.backgroundColorHex,
+          ignoreAlpha: true,
           onSelect: (hex) => _commitConfig(
             _workingConfig.copyWith(
-              style: style.copyWith(backgroundColorHex: hex),
+              style: style.copyWith(
+                backgroundColorHex: replaceHexRgbKeepingAlpha(
+                  style.backgroundColorHex,
+                  hex,
+                  fallbackArgb: 0x99000000,
+                  defaultOpacityIfZero: 0.6,
+                ),
+              ),
             ),
           ),
         ),
-        const SizedBox(height: 12),
-        const Text('标题栏颜色'),
+        const SizedBox(height: 8),
+        Text('内容段背景不透明度：${(bgOpacity * 100).round()}%'),
+        Slider(
+          value: bgOpacity,
+          min: 0.0,
+          max: 1.0,
+          onChanged: (v) => _updateLiveConfigWithoutHistory(
+            _workingConfig.copyWith(
+              style: style.copyWith(
+                backgroundColorHex: withHexOpacity(
+                  style.backgroundColorHex,
+                  v,
+                  fallbackArgb: 0x99000000,
+                ),
+              ),
+            ),
+          ),
+          onChangeEnd: (_) => _commitConfig(_workingConfig),
+        ),
+        const Text('内容段文字颜色'),
+        const SizedBox(height: 6),
+        _buildColorRow(
+          presets: _textColorPresets,
+          selectedHex: style.effectiveBodyTextColorHex,
+          onSelect: (hex) => _commitConfig(
+            _workingConfig.copyWith(
+              style: style.copyWith(bodyTextColorHex: hex),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        const Text('内容段标签颜色'),
+        const SizedBox(height: 6),
+        _buildColorRow(
+          presets: _accentColorPresets,
+          selectedHex: style.accentColorHex,
+          onSelect: (hex) => _commitConfig(
+            _workingConfig.copyWith(
+              style: style.copyWith(accentColorHex: hex),
+            ),
+          ),
+        ),
+
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
+          child: Divider(height: 1),
+        ),
+
+        // 2. 项目名称与单位栏样式
+        _buildStyleSectionHeader('项目名称与单位栏（工程名称、施工/监理单位）'),
+        const Text('标题/单位背景颜色'),
         const SizedBox(height: 6),
         _buildColorRow(
           presets: _headerColorPresets,
           selectedHex: style.headerColorHex,
+          ignoreAlpha: true,
           onSelect: (hex) => _commitConfig(
             _workingConfig.copyWith(
-              style: style.copyWith(headerColorHex: hex),
+              style: style.copyWith(
+                headerColorHex: replaceHexRgbKeepingAlpha(
+                  style.headerColorHex,
+                  hex,
+                  fallbackArgb: 0xE61565C0,
+                  defaultOpacityIfZero: 0.9,
+                ),
+              ),
             ),
           ),
         ),
-        const SizedBox(height: 12),
-        const Text('文字颜色'),
+        const SizedBox(height: 8),
+        Text('标题/单位背景不透明度：${(headerOpacity * 100).round()}%'),
+        Slider(
+          value: headerOpacity,
+          min: 0.0,
+          max: 1.0,
+          onChanged: (v) => _updateLiveConfigWithoutHistory(
+            _workingConfig.copyWith(
+              style: style.copyWith(
+                headerColorHex: withHexOpacity(
+                  style.headerColorHex,
+                  v,
+                  fallbackArgb: 0xE61565C0,
+                ),
+              ),
+            ),
+          ),
+          onChangeEnd: (_) => _commitConfig(_workingConfig),
+        ),
+        const Text('标题/单位文字颜色'),
         const SizedBox(height: 6),
         _buildColorRow(
           presets: _textColorPresets,
           selectedHex: style.textColorHex,
           onSelect: (hex) => _commitConfig(
             _workingConfig.copyWith(
-              style: style.copyWith(textColorHex: hex),
+              style: style.copyWith(
+                textColorHex: hex,
+                // 保持内容段文字色独立，不随标题文字色变更而意外联动
+                bodyTextColorHex: style.bodyTextColorHex ?? style.textColorHex,
+              ),
             ),
           ),
         ),
-        const SizedBox(height: 12),
+
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
+          child: Divider(height: 1),
+        ),
+
+        // 3. 通用排版
+        _buildStyleSectionHeader('通用排版'),
         Text('正文字号（基准短边 1080）：${style.baseFontSize.round()}'),
         Slider(
           value: style.baseFontSize.clamp(20.0, 56.0),
@@ -760,35 +903,64 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
     );
   }
 
+  static bool _sameRgb(Color a, Color b) {
+    return (a.r * 255).round() == (b.r * 255).round() &&
+        (a.g * 255).round() == (b.g * 255).round() &&
+        (a.b * 255).round() == (b.b * 255).round();
+  }
+
+  static bool _sameArgb(Color a, Color b) {
+    return (a.a * 255).round() == (b.a * 255).round() && _sameRgb(a, b);
+  }
+
   Widget _buildColorRow({
     required List<String> presets,
     required String selectedHex,
     required ValueChanged<String> onSelect,
+    bool ignoreAlpha = false,
   }) {
+    final selectedColor = parseHexColor(selectedHex, 0x00000000);
     return Wrap(
       spacing: 10,
       runSpacing: 8,
       children: <Widget>[
         for (final hex in presets)
-          GestureDetector(
-            onTap: () => onSelect(hex),
-            child: Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: parseHexColor(hex, 0x00000000),
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: selectedHex.toUpperCase() == hex.toUpperCase()
-                      ? Theme.of(context).colorScheme.primary
-                      : Colors.grey,
-                  width: selectedHex.toUpperCase() == hex.toUpperCase() ? 3 : 1,
+          Builder(
+            builder: (context) {
+              final presetColor = parseHexColor(hex, 0x00000000);
+              final isTransparentPreset = presetColor.a == 0;
+              final isSelected = ignoreAlpha
+                  ? (isTransparentPreset
+                      ? selectedColor.a <= 0.001
+                      : selectedColor.a > 0.001 &&
+                          _sameRgb(selectedColor, presetColor))
+                  : _sameArgb(selectedColor, presetColor);
+              final checkColor = presetColor.computeLuminance() > 0.5
+                  ? Colors.black87
+                  : Colors.white;
+              return GestureDetector(
+                onTap: () => onSelect(hex),
+                child: Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: presetColor,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: isSelected
+                          ? Theme.of(context).colorScheme.primary
+                          : Colors.grey.shade400,
+                      width: isSelected ? 3 : 1,
+                    ),
+                  ),
+                  child: isTransparentPreset
+                      ? const Icon(Icons.block, size: 16, color: Colors.grey)
+                      : (isSelected
+                          ? Icon(Icons.check, size: 18, color: checkColor)
+                          : null),
                 ),
-              ),
-              child: hex == '#00000000'
-                  ? const Icon(Icons.block, size: 16, color: Colors.grey)
-                  : null,
-            ),
+              );
+            },
           ),
       ],
     );

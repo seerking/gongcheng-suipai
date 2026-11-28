@@ -1,15 +1,22 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gongcheng_suipai/core/database/app_database.dart';
 import 'package:gongcheng_suipai/core/storage/app_storage_service.dart';
+import 'package:gongcheng_suipai/core/watermark/engine/watermark_canvas_drawer.dart';
 import 'package:gongcheng_suipai/core/watermark/models/watermark_models.dart';
 import 'package:gongcheng_suipai/core/watermark/presets/preset_templates.dart';
+import 'package:gongcheng_suipai/features/project/project_service.dart';
+import 'package:gongcheng_suipai/features/template/template_editor_page.dart';
 import 'package:gongcheng_suipai/features/template/template_service.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   group('Stage 5 TemplateHistoryStack Tests', () {
     test('Supports undo/redo and caps history at 30 steps', () {
       final base = WatermarkTemplateConfig.fromJsonString(
@@ -135,6 +142,241 @@ void main() {
         () => service.importTemplateFromJsonString(badJson),
         throwsA(isA<FormatException>()),
       );
+    });
+  });
+
+  group('Content Section Color, Opacity & Canvas Independence Tests', () {
+    test('Hex opacity and RGB replacement helpers preserve channels cleanly', () {
+      // 修改内容段透明度仅改变 Alpha，不改变 RGB
+      expect(withHexOpacity('#99000000', 0.5), '#80000000');
+      expect(withHexOpacity('#99FFFFFF', 0.0), '#00FFFFFF');
+      expect(withHexOpacity('#00FFFFFF', 0.8), '#CCFFFFFF');
+
+      // 切换颜色时保留原透明度
+      expect(
+        replaceHexRgbKeepingAlpha(
+          '#99000000',
+          '#FFFFFFFF',
+          fallbackArgb: 0x99000000,
+        ),
+        '#99FFFFFF',
+      );
+
+      // 原先完全透明时选新颜色自动赋予默认可见不透明度
+      expect(
+        replaceHexRgbKeepingAlpha(
+          '#00000000',
+          '#FF1565C0',
+          fallbackArgb: 0x99000000,
+          defaultOpacityIfZero: 0.6,
+        ),
+        '#991565C0',
+      );
+
+      // 选无背景时保留 RGB 并将 Alpha 归零
+      expect(
+        replaceHexRgbKeepingAlpha(
+          '#E61565C0',
+          '#00000000',
+          fallbackArgb: 0xE61565C0,
+        ),
+        '#001565C0',
+      );
+    });
+
+    test('WatermarkStyle.bodyTextColorHex round-trips and falls back to textColor',
+        () {
+      final defaultStyle = WatermarkStyle.defaults();
+      expect(defaultStyle.bodyTextColorHex, isNull);
+      expect(defaultStyle.bodyTextColor, defaultStyle.textColor);
+      expect(defaultStyle.toJson().containsKey('bodyTextColor'), isFalse);
+
+      final custom = defaultStyle.copyWith(
+        backgroundColorHex: '#CCFFFFFF',
+        bodyTextColorHex: '#FF212121',
+        accentColorHex: '#FF1565C0',
+      );
+      final restored = WatermarkStyle.fromJson(
+        Map<String, dynamic>.from(jsonDecode(jsonEncode(custom.toJson())) as Map),
+      );
+      expect(restored.backgroundColorHex, '#CCFFFFFF');
+      expect(restored.bodyTextColorHex, '#FF212121');
+      expect(restored.bodyTextColor, parseHexColor('#FF212121', 0));
+      expect(restored.textColorHex, '#FFFFFFFF');
+      expect(restored.accentColorHex, '#FF1565C0');
+    });
+
+    test('WatermarkCanvasDrawer paints content and header/unit backgrounds independently',
+        () async {
+      const width = 400;
+      const height = 500;
+      final base = WatermarkTemplateConfig.fromJsonString(
+        PresetTemplates.all.first.configJson,
+      );
+      // 标题/单位栏 50% 纯蓝 (#800000FF)，内容段 100% 纯绿 (#FF00FF00)
+      final customConfig = base.copyWith(
+        style: base.style.copyWith(
+          headerColorHex: '#800000FF',
+          backgroundColorHex: '#FF00FF00',
+          borderRadius: 0.0,
+          textShadow: false,
+        ),
+        logoConfig: base.logoConfig.copyWith(visible: false),
+        portraitLayout: const WatermarkLayout(
+          anchor: WatermarkAnchor.topLeft,
+          x: 0.0,
+          y: 0.0,
+          maxWidth: 0.9,
+          scale: 1.0,
+          opacity: 1.0,
+        ),
+        fields: const <WatermarkField>[
+          WatermarkField(
+            fieldKey: WatermarkFieldKey.projectName,
+            label: '工程名称',
+            visible: true,
+            isHeader: true,
+          ),
+          WatermarkField(
+            fieldKey: WatermarkFieldKey.partName,
+            label: '施工部位',
+            visible: true,
+          ),
+          WatermarkField(
+            fieldKey: WatermarkFieldKey.contractorUnit,
+            label: '施工单位',
+            visible: true,
+          ),
+        ],
+      );
+      final ctx = WatermarkRenderContext(
+        projectName: 'A',
+        partName: 'B',
+        remark: '',
+        shootTime: DateTime(2026, 11, 28, 12, 0, 0),
+        address: '',
+        contractorUnit: 'C',
+      );
+
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(
+        recorder,
+        const ui.Rect.fromLTWH(0, 0, 400, 500),
+      );
+      // 底层画布填充纯红 (#FFFF0000)，方便检测半透明混合是否串色
+      canvas.drawRect(
+        const ui.Rect.fromLTWH(0, 0, 400, 500),
+        ui.Paint()..color = const ui.Color(0xFFFF0000),
+      );
+
+      const drawer = WatermarkCanvasDrawer();
+      final bounds = drawer.draw(
+        canvas: canvas,
+        canvasSize: const ui.Size(400, 500),
+        config: customConfig,
+        context: ctx,
+      );
+
+      final picture = recorder.endRecording();
+      final image = await picture.toImage(width, height);
+      try {
+        final byteData =
+            await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        expect(byteData, isNotNull);
+        final bytes = byteData!.buffer.asUint8List();
+
+        (int r, int g, int b) samplePixel(int x, int y) {
+          final offset = (y * width + x) * 4;
+          return (bytes[offset], bytes[offset + 1], bytes[offset + 2]);
+        }
+
+        // 在面板右侧空白区域采样（避开左侧文字），分别检测标题栏、内容段、单位栏
+        final sampleX = (bounds.rect.right - 8).round();
+        final topY = (bounds.rect.top + 6).round();
+        final midY = (bounds.rect.top + bounds.rect.height * 0.50).round();
+        final bottomY = (bounds.rect.bottom - 6).round();
+
+        final headerPx = samplePixel(sampleX, topY);
+        final contentPx = samplePixel(sampleX, midY);
+        final unitPx = samplePixel(sampleX, bottomY);
+
+        // 标题栏：50% 纯蓝叠在纯红上 -> R≈127, G≈0（绝无绿色串色！）, B≈128
+        expect(headerPx.$1, inInclusiveRange(110, 145));
+        expect(headerPx.$2, lessThan(15));
+        expect(headerPx.$3, inInclusiveRange(110, 145));
+
+        // 内容段：100% 纯绿 -> R≈0, G≈255, B≈0
+        expect(contentPx.$1, lessThan(15));
+        expect(contentPx.$2, greaterThan(240));
+        expect(contentPx.$3, lessThan(15));
+
+        // 单位栏：50% 纯蓝叠在纯红上 -> R≈127, G≈0（绝无内容段绿色串色！）, B≈128
+        expect(unitPx.$1, inInclusiveRange(110, 145));
+        expect(unitPx.$2, lessThan(15));
+        expect(unitPx.$3, inInclusiveRange(110, 145));
+      } finally {
+        image.dispose();
+        picture.dispose();
+      }
+    });
+
+    testWidgets('TemplateEditorPage Style tab exposes content-section color and opacity controls',
+        (tester) async {
+      final now = DateTime(2026, 11, 28, 12, 0, 0);
+      final tpl = Template(
+        id: PresetTemplates.standardId,
+        name: '工程标准款',
+        schemaVersion: 1,
+        isDefault: true,
+        isPreset: true,
+        configJson: PresetTemplates.all.first.configJson,
+        createdAt: now,
+        updatedAt: now,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            currentProjectProvider.overrideWith((ref) => Stream<Project?>.value(null)),
+          ],
+          child: MaterialApp(
+            home: TemplateEditorPage(template: tpl),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 切换到「样式」Tab
+      await tester.tap(find.text('样式'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('内容段背景颜色'), findsOneWidget);
+      expect(find.text('内容段背景不透明度：60%'), findsOneWidget);
+      expect(find.text('内容段文字颜色'), findsOneWidget);
+
+      // 拖动内容段背景不透明度滑块并验证百分比实时更新
+      final bgSlider = find.byType(Slider).first;
+      await tester.drag(bgSlider, const Offset(80, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('内容段背景不透明度：60%'), findsNothing);
+      expect(find.textContaining('内容段背景不透明度：'), findsOneWidget);
+
+      // 向下滚动确认内容段标签色与标题/单位栏独立控制项均存在
+      final styleList = find.byType(Scrollable).last;
+      await tester.scrollUntilVisible(
+        find.text('内容段标签颜色'),
+        150,
+        scrollable: styleList,
+      );
+      expect(find.text('内容段标签颜色'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('标题/单位背景不透明度：90%'),
+        150,
+        scrollable: styleList,
+      );
+      expect(find.text('标题/单位背景颜色'), findsOneWidget);
+      expect(find.text('标题/单位背景不透明度：90%'), findsOneWidget);
     });
   });
 }

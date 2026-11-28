@@ -70,15 +70,20 @@ class WatermarkCanvasDrawer {
         .clamp(120.0 * scaleFactor, canvasSize.width);
     final innerMaxWidth = math.max(40.0, maxPanelWidth - padding * 2);
 
-    final shadows = style.textShadow
-        ? <ui.Shadow>[
-            ui.Shadow(
-              color: const ui.Color(0xCC000000),
-              offset: ui.Offset(1.5 * scaleFactor, 1.5 * scaleFactor),
-              blurRadius: 3.5 * scaleFactor,
-            ),
-          ]
-        : null;
+    List<ui.Shadow>? buildShadowsFor(ui.Color textColor) {
+      if (!style.textShadow) return null;
+      final isDarkText = textColor.computeLuminance() < 0.35;
+      final baseShadow = isDarkText
+          ? const ui.Color(0xB3FFFFFF)
+          : const ui.Color(0xCC000000);
+      return <ui.Shadow>[
+        ui.Shadow(
+          color: _applyOpacity(baseShadow, layout.opacity),
+          offset: ui.Offset(1.5 * scaleFactor, 1.5 * scaleFactor),
+          blurRadius: 3.5 * scaleFactor,
+        ),
+      ];
+    }
 
     // 1. 排版标题栏（支持自动折行 + 顶部 LOGO 避让）
     ui.Paragraph? headerParagraph;
@@ -100,7 +105,7 @@ class WatermarkCanvasDrawer {
         fontSize: titleFontSize,
         fontWeight: ui.FontWeight.w700,
         lineHeight: style.lineSpacing,
-        shadows: shadows,
+        shadows: buildShadowsFor(style.textColor),
         maxWidth: headerTextWidth,
         textAlign: ui.TextAlign.center,
       );
@@ -133,20 +138,20 @@ class WatermarkCanvasDrawer {
           field.fieldKey == 'supervisor_unit';
       final isHighlight = enableUnitBand && isUnitField;
 
+      final labelBaseColor = isHighlight ? style.textColor : style.accentColor;
+      final valueBaseColor = isHighlight ? style.textColor : style.bodyTextColor;
       final labelPrefix =
           field.label.trim().isEmpty ? '' : '${field.label.trim()}：';
       final paragraph = _buildLabelValueParagraph(
         label: labelPrefix,
         value: rawValue,
-        labelColor: _applyOpacity(
-          isHighlight ? style.textColor : style.accentColor,
-          layout.opacity,
-        ),
-        valueColor: _applyOpacity(style.textColor, layout.opacity),
+        labelColor: _applyOpacity(labelBaseColor, layout.opacity),
+        valueColor: _applyOpacity(valueBaseColor, layout.opacity),
         fontSize: isHighlight ? unitFontSize : baseFontSize,
         fontWeight: isHighlight ? ui.FontWeight.w600 : style.fontWeight,
         lineHeight: style.lineSpacing,
-        shadows: shadows,
+        labelShadows: buildShadowsFor(labelBaseColor),
+        valueShadows: buildShadowsFor(valueBaseColor),
         maxWidth: bodyTextWidth,
       );
 
@@ -219,28 +224,27 @@ class WatermarkCanvasDrawer {
 
     canvas.save();
 
-    // 4. 绘制半透明圆角底板与标题栏背景
+    // 4. 统一裁剪到面板圆角区域内，标题/单位栏与内容段底色各自独立绘制，避免叠加串色或溢出底板
     final panelRRect = ui.RRect.fromRectAndRadius(
       panelRect,
       ui.Radius.circular(borderRadius),
     );
-    final bgColor = _applyOpacity(style.backgroundColor, layout.opacity);
-    if (bgColor.a > 0) {
-      final bgPaint = ui.Paint()..color = bgColor;
-      canvas.drawRRect(panelRRect, bgPaint);
-    }
-
-    // 统一裁剪到面板圆角区域内，防止超长内容溢出底板
     canvas.clipRRect(panelRRect);
 
-    if (headerHeight > 0 && hdrColor.a > 0) {
-      final headerRect = ui.Rect.fromLTWH(
-        panelRect.left,
-        panelRect.top,
-        panelRect.width,
-        headerHeight,
-      );
-      canvas.drawRect(headerRect, ui.Paint()..color = hdrColor);
+    final bgColor = _applyOpacity(style.backgroundColor, layout.opacity);
+    final bandPaint = ui.Paint()..isAntiAlias = false;
+
+    if (headerHeight > 0) {
+      final effectiveHeaderBg = hdrColor.a > 0 ? hdrColor : bgColor;
+      if (effectiveHeaderBg.a > 0) {
+        final headerRect = ui.Rect.fromLTWH(
+          panelRect.left,
+          panelRect.top,
+          panelRect.width,
+          headerHeight,
+        );
+        canvas.drawRect(headerRect, bandPaint..color = effectiveHeaderBg);
+      }
     }
 
     // 5. 绘制标题文字与顶部 LOGO（顶部 LOGO 不依赖标题文字是否存在）
@@ -269,7 +273,7 @@ class WatermarkCanvasDrawer {
       );
     }
 
-    // 6. 绘制正文行（含施工/监理单位通栏蓝色重点条）与底部 LOGO
+    // 6. 绘制正文行（内容段与施工/监理单位重点条背景各自独立绘制）与底部 LOGO
     if (runMetrics.isNotEmpty || logoInFooter) {
       final isLogoBottomLeft = logoInFooter &&
           config.logoConfig.position == WatermarkLogoPosition.bottomLeft;
@@ -281,14 +285,15 @@ class WatermarkCanvasDrawer {
       var sectionTop = panelRect.top + headerHeight;
 
       for (final run in runMetrics) {
-        if (run.isHighlight && hdrColor.a > 0) {
+        final runBg = run.isHighlight ? hdrColor : bgColor;
+        if (runBg.a > 0) {
           final bandRect = ui.Rect.fromLTWH(
             panelRect.left,
             sectionTop,
             panelRect.width,
             run.height,
           );
-          canvas.drawRect(bandRect, ui.Paint()..color = hdrColor);
+          canvas.drawRect(bandRect, bandPaint..color = runBg);
         }
 
         var cursorY = sectionTop + run.topPad;
@@ -297,6 +302,16 @@ class WatermarkCanvasDrawer {
           cursorY += paragraph.height + rowGap;
         }
         sectionTop += run.height;
+      }
+
+      if (panelRect.bottom > sectionTop && bgColor.a > 0) {
+        final trailingRect = ui.Rect.fromLTWH(
+          panelRect.left,
+          sectionTop,
+          panelRect.width,
+          panelRect.bottom - sectionTop,
+        );
+        canvas.drawRect(trailingRect, bandPaint..color = bgColor);
       }
 
       if (logoInFooter) {
@@ -417,7 +432,8 @@ class WatermarkCanvasDrawer {
     required double fontSize,
     required ui.FontWeight fontWeight,
     required double lineHeight,
-    required List<ui.Shadow>? shadows,
+    required List<ui.Shadow>? labelShadows,
+    required List<ui.Shadow>? valueShadows,
     required double maxWidth,
   }) {
     final builder = ui.ParagraphBuilder(
@@ -436,7 +452,7 @@ class WatermarkCanvasDrawer {
           fontSize: fontSize,
           fontWeight: ui.FontWeight.w600,
           height: lineHeight,
-          shadows: shadows,
+          shadows: labelShadows,
         ),
       );
       builder.addText(label);
@@ -449,7 +465,7 @@ class WatermarkCanvasDrawer {
         fontSize: fontSize,
         fontWeight: fontWeight,
         height: lineHeight,
-        shadows: shadows,
+        shadows: valueShadows,
       ),
     );
     builder.addText(value);

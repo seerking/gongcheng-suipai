@@ -67,6 +67,7 @@ class WatermarkStyle {
     required this.headerColorHex,
     required this.textColorHex,
     required this.accentColorHex,
+    this.bodyTextColorHex,
     required this.baseFontSize,
     required this.titleFontSize,
     required this.fontWeightName,
@@ -93,12 +94,18 @@ class WatermarkStyle {
   factory WatermarkStyle.fromJson(Map<String, dynamic>? json) {
     final defaults = WatermarkStyle.defaults();
     if (json == null) return defaults;
+    final rawBodyText = json['bodyTextColor'];
+    final bodyTextColorHex =
+        rawBodyText is String && rawBodyText.trim().isNotEmpty
+            ? rawBodyText.trim()
+            : null;
     return WatermarkStyle(
       backgroundColorHex:
           _asString(json['backgroundColor'], defaults.backgroundColorHex),
       headerColorHex: _asString(json['headerColor'], defaults.headerColorHex),
       textColorHex: _asString(json['textColor'], defaults.textColorHex),
       accentColorHex: _asString(json['accentColor'], defaults.accentColorHex),
+      bodyTextColorHex: bodyTextColorHex,
       baseFontSize: _asDouble(json['baseFontSize'], defaults.baseFontSize)
           .clamp(16.0, 96.0),
       titleFontSize: _asDouble(json['titleFontSize'], defaults.titleFontSize)
@@ -117,6 +124,9 @@ class WatermarkStyle {
   final String headerColorHex;
   final String textColorHex;
   final String accentColorHex;
+
+  /// 内容段正文值文字颜色（为空时回退至 [textColorHex]，保持旧模板 100% 兼容）。
+  final String? bodyTextColorHex;
   final double baseFontSize;
   final double titleFontSize;
   final String fontWeightName;
@@ -128,6 +138,10 @@ class WatermarkStyle {
   Color get backgroundColor => parseHexColor(backgroundColorHex, 0x99000000);
   Color get headerColor => parseHexColor(headerColorHex, 0xE61565C0);
   Color get textColor => parseHexColor(textColorHex, 0xFFFFFFFF);
+  String get effectiveBodyTextColorHex => bodyTextColorHex ?? textColorHex;
+  Color get bodyTextColor => bodyTextColorHex != null
+      ? parseHexColor(bodyTextColorHex!, 0xFFFFFFFF)
+      : textColor;
   Color get accentColor => parseHexColor(accentColorHex, 0xFFFFCA28);
 
   FontWeight get fontWeight =>
@@ -138,6 +152,7 @@ class WatermarkStyle {
     String? headerColorHex,
     String? textColorHex,
     String? accentColorHex,
+    String? bodyTextColorHex,
     double? baseFontSize,
     double? titleFontSize,
     String? fontWeightName,
@@ -151,6 +166,7 @@ class WatermarkStyle {
       headerColorHex: headerColorHex ?? this.headerColorHex,
       textColorHex: textColorHex ?? this.textColorHex,
       accentColorHex: accentColorHex ?? this.accentColorHex,
+      bodyTextColorHex: bodyTextColorHex ?? this.bodyTextColorHex,
       baseFontSize: baseFontSize ?? this.baseFontSize,
       titleFontSize: titleFontSize ?? this.titleFontSize,
       fontWeightName: fontWeightName ?? this.fontWeightName,
@@ -166,6 +182,7 @@ class WatermarkStyle {
         'headerColor': headerColorHex,
         'textColor': textColorHex,
         'accentColor': accentColorHex,
+        if (bodyTextColorHex != null) 'bodyTextColor': bodyTextColorHex,
         'baseFontSize': baseFontSize,
         'titleFontSize': titleFontSize,
         'fontWeight': fontWeightName,
@@ -660,6 +677,46 @@ Color parseHexColor(String hex, int fallbackArgb) {
     return Color(parsed ?? fallbackArgb);
   }
   return Color(fallbackArgb);
+}
+
+/// 将 [Color] 格式化为标准 `#AARRGGBB` 大写十六进制字符串。
+String formatHexColor(Color color) {
+  final a = (color.a * 255.0).round().clamp(0, 255);
+  final r = (color.r * 255.0).round().clamp(0, 255);
+  final g = (color.g * 255.0).round().clamp(0, 255);
+  final b = (color.b * 255.0).round().clamp(0, 255);
+  String hex2(int v) => v.toRadixString(16).padLeft(2, '0').toUpperCase();
+  return '#${hex2(a)}${hex2(r)}${hex2(g)}${hex2(b)}';
+}
+
+/// 保持原十六进制颜色的 RGB 不变，仅更新不透明度（范围 `[0.0, 1.0]`）。
+String withHexOpacity(
+  String hex,
+  double opacity, {
+  int fallbackArgb = 0x99000000,
+}) {
+  final base = parseHexColor(hex, fallbackArgb);
+  return formatHexColor(base.withValues(alpha: opacity.clamp(0.0, 1.0)));
+}
+
+/// 替换十六进制颜色的 RGB 分量并保留原不透明度；
+/// 若原颜色完全透明（alpha == 0），自动赋予 [defaultOpacityIfZero] 使新选颜色立即可见。
+/// 若选择无背景（[targetRgbHex] alpha == 0），保留当前 RGB 并将 alpha 归零。
+String replaceHexRgbKeepingAlpha(
+  String currentHex,
+  String targetRgbHex, {
+  required int fallbackArgb,
+  double defaultOpacityIfZero = 0.6,
+}) {
+  final current = parseHexColor(currentHex, fallbackArgb);
+  final target = parseHexColor(targetRgbHex, fallbackArgb);
+  if (target.a == 0) {
+    return formatHexColor(current.withValues(alpha: 0.0));
+  }
+  final nextAlpha = current.a <= 0.001
+      ? defaultOpacityIfZero.clamp(0.0, 1.0)
+      : current.a;
+  return formatHexColor(target.withValues(alpha: nextAlpha));
 }
 
 Map<String, dynamic>? _asMap(Object? value) {
