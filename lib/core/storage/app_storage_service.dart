@@ -1,0 +1,173 @@
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+/// 应用私有目录初始化状态快照，用于自检与诊断展示。
+class StorageDirectorySnapshot {
+  const StorageDirectorySnapshot({
+    required this.rootPath,
+    required this.projectsPath,
+    required this.logosPath,
+    required this.templatesPath,
+    required this.backupPath,
+    required this.databasePath,
+    required this.allReady,
+  });
+
+  final String rootPath;
+  final String projectsPath;
+  final String logosPath;
+  final String templatesPath;
+  final String backupPath;
+  final String databasePath;
+  final bool allReady;
+}
+
+/// 应用私有文件存储服务：统一管理 /EngineeringSnapshot/ 下的工程原图、成品图、LOGO、模板与备份目录。
+class AppStorageService {
+  AppStorageService({Future<Directory> Function()? baseDirectoryProvider})
+      : _baseDirectoryProvider =
+            baseDirectoryProvider ?? getApplicationDocumentsDirectory;
+
+  static const String rootFolderName = 'EngineeringSnapshot';
+  static const String projectsFolderName = 'Projects';
+  static const String logosFolderName = 'Logos';
+  static const String templatesFolderName = 'Templates';
+  static const String backupFolderName = 'Backup';
+  static const String originalFolderName = 'original';
+  static const String watermarkedFolderName = 'watermarked';
+  static const String databaseFileName = 'engineering_snapshot.sqlite';
+
+  final Future<Directory> Function() _baseDirectoryProvider;
+  Directory? _cachedRootDir;
+
+  /// 确保所有基础私有目录均已创建。
+  Future<StorageDirectorySnapshot> ensureInitialized() async {
+    final root = await getRootDirectory();
+    final projects = await getProjectsRootDirectory();
+    final logos = await getLogosDirectory();
+    final templates = await getTemplatesDirectory();
+    final backup = await getBackupDirectory();
+    final dbFile = await getDatabaseFile();
+
+    final allReady = await root.exists() &&
+        await projects.exists() &&
+        await logos.exists() &&
+        await templates.exists() &&
+        await backup.exists();
+
+    return StorageDirectorySnapshot(
+      rootPath: root.path,
+      projectsPath: projects.path,
+      logosPath: logos.path,
+      templatesPath: templates.path,
+      backupPath: backup.path,
+      databasePath: dbFile.path,
+      allReady: allReady,
+    );
+  }
+
+  Future<Directory> getRootDirectory() async {
+    if (_cachedRootDir != null && await _cachedRootDir!.exists()) {
+      return _cachedRootDir!;
+    }
+    final baseDir = await _baseDirectoryProvider();
+    final root = Directory(p.join(baseDir.path, rootFolderName));
+    if (!await root.exists()) {
+      await root.create(recursive: true);
+    }
+    _cachedRootDir = root;
+    return root;
+  }
+
+  Future<Directory> getProjectsRootDirectory() async {
+    final root = await getRootDirectory();
+    return _ensureSubDir(root, projectsFolderName);
+  }
+
+  Future<Directory> getLogosDirectory() async {
+    final root = await getRootDirectory();
+    return _ensureSubDir(root, logosFolderName);
+  }
+
+  Future<Directory> getTemplatesDirectory() async {
+    final root = await getRootDirectory();
+    return _ensureSubDir(root, templatesFolderName);
+  }
+
+  Future<Directory> getBackupDirectory() async {
+    final root = await getRootDirectory();
+    return _ensureSubDir(root, backupFolderName);
+  }
+
+  /// 获取 SQLite 数据库文件路径。
+  Future<File> getDatabaseFile() async {
+    final root = await getRootDirectory();
+    return File(p.join(root.path, databaseFileName));
+  }
+
+  /// 获取单个项目的私有根目录：`/EngineeringSnapshot/Projects/Project_{projectId}`。
+  Future<Directory> getProjectDirectory(String projectId) async {
+    final projectsRoot = await getProjectsRootDirectory();
+    return _ensureSubDir(projectsRoot, 'Project_${_sanitizeSegment(projectId)}');
+  }
+
+  /// 获取单个项目的原始高清无水印照片目录。
+  Future<Directory> getProjectOriginalDirectory(String projectId) async {
+    final projectDir = await getProjectDirectory(projectId);
+    return _ensureSubDir(projectDir, originalFolderName);
+  }
+
+  /// 获取单个项目的带水印成品照片目录。
+  Future<Directory> getProjectWatermarkedDirectory(String projectId) async {
+    final projectDir = await getProjectDirectory(projectId);
+    return _ensureSubDir(projectDir, watermarkedFolderName);
+  }
+
+  /// 生成无水印原图保存路径：`.../Project_{projectId}/original/{photoId}.jpg`。
+  Future<String> buildOriginalPhotoPath(
+    String projectId,
+    String photoId,
+  ) async {
+    final dir = await getProjectOriginalDirectory(projectId);
+    return p.join(dir.path, '${_sanitizeSegment(photoId)}.jpg');
+  }
+
+  /// 生成带水印成品图保存路径：`.../Project_{projectId}/watermarked/{photoId}_wm.jpg`。
+  Future<String> buildWatermarkedPhotoPath(
+    String projectId,
+    String photoId,
+  ) async {
+    final dir = await getProjectWatermarkedDirectory(projectId);
+    return p.join(dir.path, '${_sanitizeSegment(photoId)}_wm.jpg');
+  }
+
+  /// 删除指定项目下的本地照片目录（仅在用户二次确认后调用）。
+  Future<void> deleteProjectFiles(String projectId) async {
+    final projectsRoot = await getProjectsRootDirectory();
+    final projectDir = Directory(
+      p.join(projectsRoot.path, 'Project_${_sanitizeSegment(projectId)}'),
+    );
+    if (await projectDir.exists()) {
+      await projectDir.delete(recursive: true);
+    }
+  }
+
+  Future<Directory> _ensureSubDir(Directory parent, String name) async {
+    final dir = Directory(p.join(parent.path, name));
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
+  String _sanitizeSegment(String value) {
+    return value.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
+  }
+}
+
+final appStorageServiceProvider = Provider<AppStorageService>((ref) {
+  return AppStorageService();
+});

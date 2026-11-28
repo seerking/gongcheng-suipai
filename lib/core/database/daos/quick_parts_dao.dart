@@ -1,0 +1,80 @@
+import 'package:drift/drift.dart';
+
+import '../app_database.dart';
+import '../tables.dart';
+
+part 'quick_parts_dao.g.dart';
+
+@DriftAccessor(tables: [QuickParts])
+class QuickPartsDao extends DatabaseAccessor<AppDatabase>
+    with _$QuickPartsDaoMixin {
+  QuickPartsDao(super.db);
+
+  /// 按使用频次与最近使用时间降序监听指定项目的常用施工部位。
+  Stream<List<QuickPart>> watchByProject(String projectId) {
+    return (select(quickParts)
+          ..where((t) => t.projectId.equals(projectId))
+          ..orderBy([
+            (t) => OrderingTerm.desc(t.useCount),
+            (t) => OrderingTerm.desc(t.lastUsedAt),
+          ]))
+        .watch();
+  }
+
+  Future<List<QuickPart>> getByProject(String projectId) {
+    return (select(quickParts)
+          ..where((t) => t.projectId.equals(projectId))
+          ..orderBy([
+            (t) => OrderingTerm.desc(t.useCount),
+            (t) => OrderingTerm.desc(t.lastUsedAt),
+          ]))
+        .get();
+  }
+
+  /// 记录一次施工部位使用：同项目同名部位则累加 useCount 并刷新时间，否则新建。
+  Future<void> recordUsage({
+    required String id,
+    required String projectId,
+    required String partName,
+  }) async {
+    final normalized = partName.trim();
+    if (normalized.isEmpty) {
+      return;
+    }
+    final now = DateTime.now();
+    await transaction(() async {
+      final existing = await (select(quickParts)
+            ..where(
+              (t) =>
+                  t.projectId.equals(projectId) &
+                  t.partName.equals(normalized),
+            )
+            ..limit(1))
+          .getSingleOrNull();
+
+      if (existing != null) {
+        await (update(quickParts)..where((t) => t.id.equals(existing.id)))
+            .write(
+          QuickPartsCompanion(
+            useCount: Value(existing.useCount + 1),
+            lastUsedAt: Value(now),
+          ),
+        );
+      } else {
+        await into(quickParts).insert(
+          QuickPartsCompanion.insert(
+            id: id,
+            projectId: projectId,
+            partName: normalized,
+            useCount: const Value(1),
+            lastUsedAt: now,
+          ),
+        );
+      }
+    });
+  }
+
+  Future<int> deleteById(String id) {
+    return (delete(quickParts)..where((t) => t.id.equals(id))).go();
+  }
+}
