@@ -184,7 +184,7 @@ lib/
     "anchor": "bottomLeft",
     "x": 0.02,
     "y": 0.62,
-    "maxWidth": 0.52,
+    "maxWidth": 0.47,
     "scale": 0.95,
     "opacity": 1.0
   },

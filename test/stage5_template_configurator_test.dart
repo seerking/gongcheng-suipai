@@ -387,6 +387,91 @@ void main() {
       expect(find.text('卡片圆角（基准短边 1080）：22'), findsOneWidget);
     });
 
+    test('Landscape watermark defaults are narrower and v3 migration preserves custom widths',
+        () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      try {
+        const expected = <String, double>{
+          PresetTemplates.standardId: 0.47,
+          PresetTemplates.minimalId: 0.49,
+          PresetTemplates.enterpriseId: 0.50,
+          PresetTemplates.portraitSpecialId: 0.50,
+        };
+        for (final entry in expected.entries) {
+          final row = (await db.templatesDao.getTemplateById(entry.key))!;
+          final config =
+              WatermarkTemplateConfig.fromJsonString(row.configJson);
+          expect(
+            config.landscapeLayout.maxWidth,
+            closeTo(entry.value, 1e-6),
+          );
+        }
+        expect(WatermarkLayout.landscapeDefaults().maxWidth, 0.47);
+
+        // 模拟旧版 0.52（应迁移至 0.47）与用户自定义的 0.62（应保留不动）
+        final std = (await db.templatesDao.getTemplateById(
+          PresetTemplates.standardId,
+        ))!;
+        final stdConfig =
+            WatermarkTemplateConfig.fromJsonString(std.configJson);
+        await db.templatesDao.updateTemplate(
+          TemplatesCompanion(
+            id: Value(std.id),
+            configJson: Value(
+              stdConfig
+                  .copyWith(
+                    landscapeLayout:
+                        stdConfig.landscapeLayout.copyWith(maxWidth: 0.52),
+                  )
+                  .toJsonString(),
+            ),
+          ),
+        );
+
+        final ent = (await db.templatesDao.getTemplateById(
+          PresetTemplates.enterpriseId,
+        ))!;
+        final entConfig =
+            WatermarkTemplateConfig.fromJsonString(ent.configJson);
+        await db.templatesDao.updateTemplate(
+          TemplatesCompanion(
+            id: Value(ent.id),
+            configJson: Value(
+              entConfig
+                  .copyWith(
+                    landscapeLayout:
+                        entConfig.landscapeLayout.copyWith(maxWidth: 0.62),
+                  )
+                  .toJsonString(),
+            ),
+          ),
+        );
+
+        await db.templatesDao.migratePresetLandscapeMaxWidthToV3();
+
+        final migratedStd = (await db.templatesDao.getTemplateById(
+          PresetTemplates.standardId,
+        ))!;
+        final preservedEnt = (await db.templatesDao.getTemplateById(
+          PresetTemplates.enterpriseId,
+        ))!;
+        expect(
+          WatermarkTemplateConfig.fromJsonString(migratedStd.configJson)
+              .landscapeLayout
+              .maxWidth,
+          0.47,
+        );
+        expect(
+          WatermarkTemplateConfig.fromJsonString(preservedEnt.configJson)
+              .landscapeLayout
+              .maxWidth,
+          0.62,
+        );
+      } finally {
+        await db.close();
+      }
+    });
+
     test('Preset borderRadius defaults to 22/24/20 and v2 migration preserves custom values',
         () async {
       final db = AppDatabase(NativeDatabase.memory());

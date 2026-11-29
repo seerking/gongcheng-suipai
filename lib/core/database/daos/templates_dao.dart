@@ -167,6 +167,43 @@ class TemplatesDao extends DatabaseAccessor<AppDatabase>
     });
   }
 
+  /// 数据库 v2 -> v3 一次性迁移：横拍水印默认宽度整体收窄约 10%。
+  ///
+  /// 仅当预置模板的横屏 `maxWidth` 仍为旧默认值时才迁移；用户手动调过的宽度保持不动。
+  Future<void> migratePresetLandscapeMaxWidthToV3() async {
+    const legacyToNext = <String, (double, double)>{
+      PresetTemplates.standardId: (0.52, 0.47),
+      PresetTemplates.minimalId: (0.54, 0.49),
+      PresetTemplates.enterpriseId: (0.56, 0.50),
+      PresetTemplates.portraitSpecialId: (0.56, 0.50),
+    };
+
+    await transaction(() async {
+      final rows = await select(templates).get();
+      for (final row in rows) {
+        if (!row.isPreset) continue;
+        final pair = legacyToNext[row.id];
+        if (pair == null) continue;
+        try {
+          final decoded = jsonDecode(row.configJson);
+          if (decoded is! Map<String, dynamic>) continue;
+          final layout = decoded['landscapeLayout'];
+          if (layout is! Map) continue;
+          final curWidth = layout['maxWidth'];
+          if (curWidth is num &&
+              (curWidth.toDouble() - pair.$1).abs() < 0.001) {
+            layout['maxWidth'] = pair.$2;
+            await (update(templates)..where((t) => t.id.equals(row.id))).write(
+              TemplatesCompanion(
+                configJson: Value(jsonEncode(decoded)),
+              ),
+            );
+          }
+        } catch (_) {}
+      }
+    });
+  }
+
   /// 数据库 v1 -> v2 一次性迁移：将旧版预置模板尚未修改过的默认圆角（12/14/10）平滑升级为 22/24/20。
   Future<void> migratePresetBorderRadiusToV2() async {
     const legacyToNext = <String, (double, double)>{
