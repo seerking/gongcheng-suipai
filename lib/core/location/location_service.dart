@@ -164,7 +164,8 @@ class LocationService {
             accuracy: position.accuracy,
             addressText: trimmedAddr,
             structuredAddress: structured,
-            timestamp: _clock(),
+            // 用定位 fix 自身的时间判定新鲜度，避免把系统缓存的旧坐标当成“刚定位”。
+            timestamp: position.timestamp,
           );
           return LocationResult(
             wgs84Lat: position.latitude,
@@ -231,7 +232,10 @@ class LocationService {
           .timeout(remainingBudget(), onTimeout: () => null);
       if (sysLast != null) {
         final age = _clock().difference(sysLast.timestamp);
-        if (age <= cacheMaxAge) {
+        final maxAge = sysLast.accuracy > coarseAccuracyThresholdMeters
+            ? coarseCacheMaxAge
+            : cacheMaxAge;
+        if (age <= maxAge) {
           final geocodeBudget = remainingBudget();
           GeocodedAddress? structured;
           if (geocodeBudget > Duration.zero) {

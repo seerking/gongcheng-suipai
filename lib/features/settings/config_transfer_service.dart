@@ -149,6 +149,10 @@ class ConfigTransferBundle {
     if (trimmed.isEmpty) {
       throw const FormatException('配置内容为空');
     }
+    // 防止误粘贴超大文本：口令/JSON 均设硬上限，避免解析阶段直接占满内存。
+    if (trimmed.length > 8 * 1024 * 1024) {
+      throw const FormatException('配置内容过大（超过 8MB），请确认选择了正确的配置文件');
+    }
 
     // 1. 优先识别带口令前缀的文本（允许前后附带微信聊天说明文字）
     final codeMatch =
@@ -157,7 +161,15 @@ class ConfigTransferBundle {
     if (codeMatch != null) {
       try {
         final compressed = base64Url.decode(codeMatch.group(1)!);
-        final decodedBytes = gzip.decode(compressed);
+        if (compressed.length > 2 * 1024 * 1024) {
+          throw const FormatException('配置口令过大');
+        }
+        // 解压过程限制输出字节数，防止高压缩比口令造成内存耗尽。
+        final decodedBytes = <int>[];
+        final sink = _LimitedByteSink(decodedBytes, 8 * 1024 * 1024);
+        final inflater = gzip.decoder.startChunkedConversion(sink);
+        inflater.add(compressed);
+        inflater.close();
         jsonText = utf8.decode(decodedBytes);
       } catch (_) {
         throw const FormatException('配置口令损坏或不完整，请确认已完整复制');
@@ -243,8 +255,8 @@ class ConfigTransferBundle {
     }
 
     final settingsMap = _asMap(json['settings']);
-    final rawLat = (settingsMap?['customLat'] as num?)?.toDouble();
-    final rawLng = (settingsMap?['customLng'] as num?)?.toDouble();
+    final rawLat = _asNum(settingsMap?['customLat'])?.toDouble();
+    final rawLng = _asNum(settingsMap?['customLng'])?.toDouble();
     final validLat =
         rawLat != null && rawLat.isFinite && rawLat >= -90 && rawLat <= 90
             ? rawLat
@@ -253,6 +265,10 @@ class ConfigTransferBundle {
         rawLng != null && rawLng.isFinite && rawLng >= -180 && rawLng <= 180
             ? rawLng
             : null;
+    // 经纬度必须成对有效；缺一时不能沿用接收方旧坐标，否则会拼出错误位置。
+    final hasCustomPair = validLat != null && validLng != null;
+    final useCustomCoordinates = hasCustomPair &&
+        _asBool(settingsMap?['useCustomCoordinates'], fallback: false);
 
     return ConfigTransferBundle(
       projectName: _asString(projectMap['name']),
@@ -264,15 +280,17 @@ class ConfigTransferBundle {
       quickParts: parts,
       templateName: _asString(templateMap?['name'], fallback: '工程标准款'),
       templateConfig: templateConfig,
-      showWeather: settingsMap?['showWeather'] as bool? ?? true,
+      showWeather: _asBool(settingsMap?['showWeather'], fallback: true),
       addressDetailLevel: AddressDetailLevel.fromString(
-        settingsMap?['addressDetailLevel'] as String?,
+        _asStringOrNull(settingsMap?['addressDetailLevel']),
       ),
-      showCoordinates: settingsMap?['showCoordinates'] as bool? ?? true,
-      useCustomCoordinates:
-          settingsMap?['useCustomCoordinates'] as bool? ?? false,
-      customLat: validLat,
-      customLng: validLng,
+      showCoordinates: _asBool(
+        settingsMap?['showCoordinates'],
+        fallback: true,
+      ),
+      useCustomCoordinates: useCustomCoordinates,
+      customLat: hasCustomPair ? validLat : null,
+      customLng: hasCustomPair ? validLng : null,
       builtinLogoKey: builtinLogoKey,
       customLogoBase64: customLogoBase64,
       customLogoExt: customLogoExt,
@@ -289,6 +307,18 @@ class ConfigTransferBundle {
 
   static String _asString(Object? value, {String fallback = ''}) {
     return value is String ? value : fallback;
+  }
+
+  static String? _asStringOrNull(Object? value) {
+    return value is String ? value : null;
+  }
+
+  static num? _asNum(Object? value) {
+    return value is num ? value : null;
+  }
+
+  static bool _asBool(Object? value, {required bool fallback}) {
+    return value is bool ? value : fallback;
   }
 
   static String? _asNullableString(Object? value) {
@@ -387,15 +417,18 @@ class ConfigTransferService {
             }
           } catch (_) {}
         }
-        if (builtinKey == null &&
-            bytes.isNotEmpty &&
-            bytes.length <= ConfigTransferBundle.maxLogoBytes) {
-          if (includeCustomLogoBytes) {
-            customBase64 = base64Encode(bytes);
-            customExt = p.extension(logoPath).isNotEmpty
-                ? p.extension(logoPath).toLowerCase()
-                : '.png';
+        if (builtinKey == null && bytes.isNotEmpty) {
+          if (bytes.length <= ConfigTransferBundle.maxLogoBytes) {
+            if (includeCustomLogoBytes) {
+              customBase64 = base64Encode(bytes);
+              customExt = p.extension(logoPath).isNotEmpty
+                  ? p.extension(logoPath).toLowerCase()
+                  : '.png';
+            } else {
+              customOmitted = true;
+            }
           } else {
+            // 超过打包上限时标记为“已省略”，导入方会保留本机 LOGO，而不是误清空。
             customOmitted = true;
           }
         }
@@ -591,12 +624,33 @@ class ConfigTransferService {
         useCustomCoordinates: bundle.useCustomCoordinates,
         customLat: bundle.customLat,
         customLng: bundle.customLng,
-        clearCustomCoords:
-            !bundle.useCustomCoordinates &&
-                (bundle.customLat == null || bundle.customLng == null),
+        clearCustomCoords: !bundle.useCustomCoordinates ||
+            bundle.customLat == null ||
+            bundle.customLng == null,
       ),
     );
   }
+}
+
+/// 限制解压输出大小的 Sink，防止配置口令解压炸弹。
+class _LimitedByteSink implements Sink<List<int>> {
+  _LimitedByteSink(this._target, this._maxBytes);
+
+  final List<int> _target;
+  final int _maxBytes;
+  int _length = 0;
+
+  @override
+  void add(List<int> data) {
+    _length += data.length;
+    if (_length > _maxBytes) {
+      throw const FormatException('配置口令解压后内容过大');
+    }
+    _target.addAll(data);
+  }
+
+  @override
+  void close() {}
 }
 
 final configTransferServiceProvider = Provider<ConfigTransferService>((ref) {

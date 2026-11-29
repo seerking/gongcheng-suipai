@@ -179,6 +179,9 @@ class ExifHelper {
     final deg = toDouble(values[0]);
     final min = toDouble(values[1]);
     final sec = toDouble(values[2]);
+    // 分/秒必须在合法区间内，否则会拼出“看似合法”的错误坐标。
+    if (!deg.isFinite || !min.isFinite || !sec.isFinite) return null;
+    if (min < 0 || min >= 60 || sec < 0 || sec >= 60) return null;
     var result = deg + (min / 60.0) + (sec / 3600.0);
 
     final normalizedRef = (ref ?? '').trim().toUpperCase();

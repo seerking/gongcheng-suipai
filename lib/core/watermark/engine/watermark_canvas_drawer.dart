@@ -86,6 +86,8 @@ class WatermarkCanvasDrawer {
     }
 
     // 1. 排版标题栏（支持自动折行 + 顶部 LOGO 避让）
+    // 所有 Paragraph 均持有原生排版资源，绘制完成后统一 dispose，避免预览每秒重绘时持续占用内存。
+    final paragraphs = <ui.Paragraph>[];
     ui.Paragraph? headerParagraph;
     var headerHeight = 0.0;
     final logoInHeader = hasLogo &&
@@ -109,6 +111,7 @@ class WatermarkCanvasDrawer {
         maxWidth: headerTextWidth,
         textAlign: ui.TextAlign.center,
       );
+      paragraphs.add(headerParagraph);
 
       final textHeight = headerParagraph.height;
       final contentHeight =
@@ -154,6 +157,7 @@ class WatermarkCanvasDrawer {
         valueShadows: buildShadowsFor(valueBaseColor),
         maxWidth: bodyTextWidth,
       );
+      paragraphs.add(paragraph);
 
       if (runs.isNotEmpty && runs.last.isHighlight == isHighlight) {
         runs.last.paragraphs.add(paragraph);
@@ -329,6 +333,11 @@ class WatermarkCanvasDrawer {
     }
 
     canvas.restore();
+
+    // 绘制（含 drawParagraph）已把文字内容记录到画布，可直接释放原生排版资源。
+    for (final paragraph in paragraphs) {
+      paragraph.dispose();
+    }
 
     return WatermarkPanelBounds(
       rect: panelRect,

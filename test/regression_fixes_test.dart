@@ -227,4 +227,30 @@ void main() {
       1.5,
     );
   });
+
+  test('keeps shared builtin enterprise logo when a project switches or is deleted',
+      () async {
+    final tempDir = await Directory.systemTemp.createTemp('logo_keep_');
+    final storage = AppStorageService(baseDirectoryProvider: () async => tempDir);
+    await storage.ensureInitialized();
+    final logosDir = await storage.getLogosDirectory();
+    final builtin = File('${logosDir.path}/builtin_huaruicheng.png');
+    final custom = File('${logosDir.path}/logo_project_1.png');
+    await builtin.writeAsBytes(const <int>[1, 2, 3], flush: true);
+    await custom.writeAsBytes(const <int>[4, 5, 6], flush: true);
+
+    try {
+      // 内置 LOGO 被多个工程共享，删除单个工程不能连带删除文件。
+      await storage.deleteLogoFileIfExists(builtin.path);
+      expect(await builtin.exists(), isTrue);
+
+      // 自定义 LOGO 属于单个工程，仍应正常清理。
+      await storage.deleteLogoFileIfExists(custom.path);
+      expect(await custom.exists(), isFalse);
+    } finally {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
+  });
 }

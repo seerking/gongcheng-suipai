@@ -1,159 +1,198 @@
-# 工程随拍 V1.0 — AI 编程代理开发规范与实施文档
+# 工程记录（工程随拍）开发规范与现状基线
 
-> **给 AI 开发代理的系统指令（请严格遵守）：**
-> 你现在是本项目的高级 Flutter 架构师与全栈开发工程师。请完整通读本文档后再编写任何代码。
-> 1. **严禁一次性生成全部模块**：必须严格按照第 6 节的「6 阶段开发计划」逐阶段推进。每完成一个阶段，向用户汇报变更文件、运行检查结果与验收步骤，**等待用户明确确认后**再进入下一阶段。
-> 2. **严守技术红线**：第 2 节列出的 7 条技术红线具有最高优先级，任何代码实现不得违背。
-> 3. **最小化改动原则**：进入新阶段或修复 Bug 时，禁止擅自重构或破坏上一阶段已验收通过的模块。
-
----
-
-## 1. 项目定位与技术栈锁定
-
-- **产品名称**：工程随拍 V1.0
-- **产品定位**：面向工程建设、施工与监理人员的**离线优先**专业现场水印相机。核心闭环为：建工程 → 选/改施工部位 → 高清拍照或相册补打 → 自动生成带项目/时间/定位信息的工程水印图 → 按项目与日期归档及批量导出。
-- **目标平台**：V1.0 **Android 优先**（`minSdkVersion 24`，`targetSdkVersion 34+`）。所有 Dart 代码需保持标准 Flutter 跨平台规范，便于后续零阻力扩展至 iOS。
-- **锁定依赖栈**（无特殊必要严禁擅自替换为其他竞品库）：
-  - **框架**：Flutter 3.x + Dart Null Safety
-  - **状态管理**：`flutter_riverpod`
-  - **本地数据库**：`drift` + `sqlite3_flutter_libs`（配合 `drift_dev`、`build_runner`）
-  - **相机模块**：`camera` + `camera_android_camerax`
-  - **定位服务**：`geolocator`
-  - **相册同步**：`gal`
-  - **图片与 EXIF**：`exif`、`image_picker`
-  - **文件与分享**：`path_provider`、`path`、`uuid`、`intl`、`file_picker`、`share_plus`
+> **给 AI 开发代理 / 新接手同学的指令**
+> 1. 先完整阅读本文，再改代码。本文描述的是**当前代码的真实状态**，不是最初的产品设想。
+> 2. 第 2 节的 7 条技术红线优先级最高，任何实现不得违背。
+> 3. 遵循最小改动原则，不要为了“顺手”重构已验收模块；改完必须执行 `flutter analyze`，涉及 Drift 表结构必须重新生成代码。
+> 4. 旧版 V1.0 六阶段计划中的照片归档、批量导出、项目列表等能力当前**未实现**，不要按旧文档直接补页面。
 
 ---
 
-## 2. 不可违背的 7 条技术红线
+## 1. 产品与技术栈
 
-### 红线 1：纯 `dart:ui` Canvas 统一渲染（严禁 `RepaintBoundary.toImage()`）
-- 严禁使用 `RepaintBoundary.toImage()` 来合成最终带水印的照片（避免受屏幕逻辑分辨率及安卓 GPU 4096px 纹理上限影响导致 OOM 或画质损失）。
-- 必须编写完全独立于 Widget 树的纯绘制核心 `WatermarkCanvasDrawer`：
-  - **界面实时预览**：使用 `CustomPaint` 调用 `WatermarkCanvasDrawer`。
-  - **后台成品合成**：使用 `ui.PictureRecorder` + `ui.Canvas` 调用同一份 `WatermarkCanvasDrawer`。
-- 通过复用同一绘制逻辑，确保预览与最终成品 100% 所见即所得。
+- **产品名**：工程记录（历史名：工程随拍）
+- **定位**：面向工程建设、施工、监理人员的离线优先现场水印相机。核心闭环：拍照 / 相册补打 → 叠加工程水印 → 原图与成品分存 → 成品写入系统相册。
+- **平台**：Android 优先（`minSdk 24`），Dart 代码保持跨平台规范。
+- **版本**：以 `pubspec.yaml` 为准（当前 `1.0.28+29`）。
 
-### 红线 2：归一化坐标与相对比例字号（严禁绝对像素值）
-- 所有水印块和元素的位置 `(x, y)`、尺寸 `(width, height)` 必须使用 `[0.0, 1.0]` 归一化坐标存储。
-- 严禁在模板中硬编码绝对像素字号或边距。所有字体大小、描边宽度、内边距、圆角半径统一基于 **基准画布短边 `1080.0`** 设计；渲染时统一乘以缩放系数 `scaleFactor = math.min(canvasSize.width, canvasSize.height) / 1080.0`，确保在 1080p 屏幕预览与 4000×3000 高清原图上视觉比例完全一致。
+| 能力 | 选型 | 备注 |
+|---|---|---|
+| 框架 | Flutter 3.x / Dart 3.14+ | CI 固定 Flutter 3.50.0 |
+| 状态管理 | `flutter_riverpod` | 全局单例用 `Provider` / `StreamProvider` |
+| 数据库 | `drift` + `sqlite3_flutter_libs` | 后台 isolate 打开 SQLite |
+| 相机 | `camera` + `camera_android_camerax` | `ResolutionPreset.veryHigh` |
+| 定位 | `geolocator` + Android 原生 Geocoder | 不使用 Google Geocoding |
+| 相册 | 原生 MediaStore + `gal` 兜底 | 成品写入 `DCIM/Camera` |
+| 图片/EXIF | `image_picker`、`exif`、纯 `dart:ui` | 合成不走 `RepaintBoundary` |
+| 其他 | `path_provider`、`path`、`uuid`、`intl`、`http`、`package_info_plus` | 无 `file_picker` / `share_plus`，分享走原生通道 |
 
-### 红线 3：手势冲突防护与 V1.0 交互边界
-- 严禁在同一个 `GestureDetector` 中同时注册 `onPanUpdate` 与 `onScaleUpdate`（Flutter 会直接抛出断言异常）。
-- 所有单指拖拽与双指缩放统一通过 `onScaleStart`、`onScaleUpdate`、`onScaleEnd` 处理（`details.pointerCount == 1` 或 `details.scale == 1.0` 时执行平移）。
-- 拖拽与缩放必须做 `[0.0, 1.0]` 边界钳制，防止水印块移出画布。
-- **V1.0 明确不做任意角度旋转功能**，聚焦九宫格停靠、位置微调与整体缩放。
-
-### 红线 4：原生图像内存严格管理（防连拍 OOM）
-- 使用 `ui.instantiateImageCodec` 解码原图时，若图片原始宽或高大于 `3000px`，必须设置 `targetWidth` 或 `targetHeight` 等比降采样至最长边不超过 `3000px`。
-- 所有原生对象（`ui.Image`、`ui.Picture`、`ui.Codec`、LOGO 的 `ui.Image`）**必须在 `try-finally` 块中显式调用 `.dispose()` 释放**，防止连拍时内存持续攀升崩溃。
-
-### 红线 5：国内坐标系合规与定位降级机制
-- **严禁调用 Google Geocoding API**。
-- 数据库统一存储 GPS 原始 **WGS-84** 经纬度；在调用国内逆地理编码服务前，必须通过内置算法将坐标转换为 **GCJ-02**（火星坐标系）。
-- 逆地理编码需抽象为独立接口 `GeocodingService`（预留高德 / 腾讯实现，在设置页配置 API Key；未配置 Key 或断网时安全跳过）。
-- 定位超时设定为 **4 秒**，绝不阻塞拍照。按以下优先级自动降级并在水印/数据库中如实记录来源，严禁伪造地址：
-  1. 实时定位（`live_gps`）
-  2. 最近 5 分钟内有效缓存定位（`cached_gps`）
-  3. 当前项目预设地址（`project_preset`，水印中可标注预设/非实时）
-  4. 定位失败（`failed`，标注“定位失败”）
-
-### 红线 6：原图分离、快照防失真与相册双保险
-- 每次拍照或导入补打必须将**无水印原图**与**带水印成品图**分别独立保存，任何删除成品操作不得误删原图。
-- 写入 `Photos` 表时，必须在 `metadata_json` 字段固化拍摄瞬间的全量业务快照（项目名、建设/施工/监理单位、负责人、施工部位、现场备注、定位文本等）。后续执行“重新生成水印”时，**优先读取该照片的快照数据**，防止半年后项目改名导致历史工程资料失真。
-- 为防止应用卸载导致工地资料丢失，带水印成品图默认通过 `gal` 自动同步保存一份到系统相册的专属工程文件夹（如 `工程随拍/项目名称`），可在设置中开关。
-
-### 红线 7：分层解耦与代码质量门槛
-- `lib/core/` 层严禁 `import` 任何 `lib/features/` 下的文件；`WatermarkRenderer` / `WatermarkComposer` 严禁依赖 `BuildContext`。
-- 每次完成代码编写或修改后，必须执行 `flutter analyze` 确保零 Error、无明显 Warning，涉及 Drift 表结构变更必须运行 `dart run build_runner build --delete-conflicting-outputs`。
+> 代码统一 `import 'package:material_ui/material_ui.dart';` 获取 Material 组件；不要与 `flutter/material.dart` 混用。
 
 ---
 
-## 3. 架构与存储目录规范
+## 2. 七条技术红线
 
-### 3.1 代码目录结构
+### 红线 1：纯 `dart:ui` Canvas 统一渲染
+
+- 禁止使用 `RepaintBoundary.toImage()` 合成成品。
+- 界面实时预览用 `CustomPaint`，后台成品用 `ui.PictureRecorder` + `ui.Canvas`，两者必须调用**同一个** `WatermarkCanvasDrawer`。
+- `WatermarkCanvasDrawer`、`WatermarkComposer` 不依赖 `BuildContext`。
+
+### 红线 2：归一化坐标与相对比例尺寸
+
+- 模板中位置 `x/y`、宽度 `maxWidth`、缩放 `scale`、透明度 `opacity` 均使用 `[0,1]` 归一化值。
+- 字号、边距、圆角基于 `baseShortSide = 1080.0` 设计；渲染时统一乘以 `scaleFactor = min(width,height) / baseShortSide * layout.scale`。
+- 禁止在模板中硬编码绝对像素。
+
+### 红线 3：手势冲突与交互边界
+
+- 禁止在同一个 `GestureDetector` 中同时注册 `onPanUpdate` 与 `onScaleUpdate`。
+- 拖拽/缩放统一走 `onScaleStart/Update/End`，以 `pointerCount` 区分单指平移与双指缩放。
+- 位置必须钳制在画布内。
+- V1 不做任意角度旋转，只做九宫格停靠、位置微调与整体缩放。
+
+### 红线 4：原生图像内存管理
+
+- 原图最长边超过 `WatermarkComposer.maxLongSidePx`（当前 **2400px**）时等比降采样。2400 是产品取舍：在保证工程资料可读性的前提下，比 3000px 减少约 36% 像素，显著降低连拍峰值内存。
+- `ui.ImmutableBuffer`、`ui.ImageDescriptor`、`ui.Codec`、`ui.Image`、`ui.Picture`、`ui.Paragraph` 必须在 `try/finally` 或明确的生命周期内 `dispose()`。
+- LOGO 解码使用 `allowUpscaling: false`；LOGO 损坏时降级为“无 LOGO”继续合成，不得让整张照片失败。
+
+### 红线 5：国内坐标系与定位降级
+
+- 数据库只存 **WGS-84** 原始经纬度，禁止伪造地址。
+- 禁止调用 Google Geocoding。
+- 逆地理抽象为 `GeocodingService`。当前生产实现是 Android 原生 `Geocoder`（按 AOSP 契约传 WGS-84，由厂商位置服务内部纠偏）；`coordinate_converter.dart` 提供 WGS-84 ↔ GCJ-02 互转，供未来接入高德/腾讯时使用。
+- 定位预算 4 秒，按以下优先级降级并如实记录来源：
+  1. `live_gps`：实时定位
+  2. `cached_gps`：应用内存缓存（高精度 5 分钟 / 粗略定位 30 秒）或系统最近位置
+  3. `project_preset`：当前工程预设地址
+  4. `failed`：定位失败
+- 权限被拒 / 系统定位关闭时必须给出中文说明与跳转设置入口。
+
+### 红线 6：原图分离、快照防失真、相册双保险
+
+- 每次拍照或补打都必须分别保存**无水印原图**与**带水印成品**；任何删除成品操作不得误删原图。
+- 写 `Photos` 时必须把拍摄瞬间的业务信息固化进 `metadataJson`（工程名、单位、负责人、部位、备注、地址、天气、LOGO 路径等），后续重合成优先读快照。
+- 成品默认同步到系统「相机」相册（`DCIM/Camera`），可在设置中关闭自动同步。
+
+### 红线 7：分层与质量门槛
+
+- `lib/core/` 禁止 import `lib/features/`。
+- 渲染核心禁止依赖 `BuildContext`。
+- 每次修改后执行 `flutter analyze`，要求零 Error、无明显 Warning。
+- 修改 `tables.dart` / DAO 后执行：
+  ```bash
+  dart run build_runner build --delete-conflicting-outputs
+  ```
+
+---
+
+## 3. 目录结构
 
 ```text
 lib/
 ├── app/
-│   ├── app.dart                     // 应用根组件、主题配置
-│   └── router.dart                  // 页面路由管理
+│   ├── app.dart                  # MaterialApp、主题
+│   └── router.dart               # home/camera/watermark-settings/settings 路由
 ├── core/
-│   ├── database/
-│   │   ├── app_database.dart        // Drift 数据库与迁移策略
-│   │   ├── tables.dart              // Projects, Photos, Templates, QuickParts 表定义
-│   │   └── daos/                    // 各表独立 DAO
-│   ├── storage/
-│   │   ├── app_storage_service.dart // 私有目录管理、原图/成品路径生成
-│   │   └── gallery_export_service.dart // 系统相册同步与按规则批量导出
-│   ├── location/
-│   │   ├── coordinate_converter.dart // WGS-84 与 GCJ-02 互转算法
-│   │   ├── geocoding_service.dart    // 国内逆地理编码抽象接口（高德/腾讯）
-│   │   └── location_service.dart     // 4秒超时定位与三级降级调度
 │   ├── camera/
-│   │   ├── camera_controller_manager.dart // CameraX 封装与生命周期重连
-│   │   └── exif_helper.dart          // EXIF 方向矫正与拍摄时间/GPS 解析
+│   │   ├── camera_controller_manager.dart  # CameraX 生命周期、串行化操作、变焦/对焦/闪光灯
+│   │   └── exif_helper.dart                # 方向、拍摄时间、GPS 解析
+│   ├── database/
+│   │   ├── app_database.dart     # Drift、迁移、Provider
+│   │   ├── tables.dart           # Projects / Photos / Templates / QuickParts
+│   │   └── daos/                 # 四张表 DAO
+│   ├── location/
+│   │   ├── coordinate_converter.dart  # WGS-84 ↔ GCJ-02
+│   │   ├── geocoding_service.dart     # 原生 Geocoder + 地址三档精简
+│   │   ├── location_service.dart      # 4 秒四级降级
+│   │   └── weather_service.dart       # Open-Meteo
+│   ├── storage/
+│   │   ├── app_storage_service.dart   # 私有目录、LOGO/照片路径
+│   │   └── gallery_export_service.dart# 原生相册写入 + Gal 兜底
+│   ├── update/
+│   │   └── app_update_service.dart    # 清单检查、下载、安装
 │   └── watermark/
-│       ├── models/                   // 模板、布局、元素、动态字段上下文模型
-│       ├── engine/
-│       │   ├── watermark_canvas_drawer.dart // 纯 dart:ui Canvas 绘制核心
-│       │   ├── watermark_preview_widget.dart // CustomPaint 实时预览组件
-│       │   └── watermark_composer.dart       // PictureRecorder 离屏合成器
-│       └── presets/
-│           └── preset_templates.dart // 4 套预置工程水印模板定义
+│       ├── models/watermark_models.dart       # 模板/布局/字段/渲染上下文
+│       ├── engine/watermark_canvas_drawer.dart# 纯 Canvas 绘制核心
+│       ├── engine/watermark_preview_widget.dart
+│       ├── engine/watermark_composer.dart     # 离屏合成
+│       └── presets/preset_templates.dart      # 4 套预置模板
 ├── features/
-│   ├── home/                         // 底部导航主框架
-│   ├── project/                      // 工程项目管理、LOGO 裁切/选择、常用部位
-│   ├── camera/                       // 高清拍照页、悬浮部位快捷条、相册导入补打
-│   ├── template/                     // 模板列表、导入导出、V1.0 务实版配置器
-│   ├── photo/                        // 按项目/日期浏览、原图对比、快照重合成、批量导出
-│   └── settings/                     // API Key 配置、相册同步开关、数据库与模板备份恢复
-└── shared/                           // 通用弹窗、防连点按钮、格式化工具
+│   ├── camera/                   # 相机主页、拍照/相册补打流水线
+│   ├── home/                     # 启动入口 + 静默检查更新
+│   ├── project/                  # 水印信息设置、常用部位
+│   ├── settings/                 # 配置共享、版本升级
+│   └── template/                 # 模板配置器
+└── shared/                       # 升级弹窗、文件名格式化
 ```
 
-### 3.2 本地文件存储结构
-
-应用私有数据根目录（通过 `getApplicationDocumentsDirectory()` 获取）下建立：
-
-```text
-/EngineeringSnapshot/
-├── Projects/
-│   └── Project_{projectId}/
-│       ├── original/          // 原始高清无水印照片 ({photoId}.jpg)
-│       └── watermarked/       // 带水印成品照片 ({photoId}_wm.jpg)
-├── Logos/                     // 持久化保存的企业/工程 LOGO 图片
-├── Templates/                 // 导出的模板 JSON 文件
-└── Backup/                    // 数据库与配置备份包
-```
+> 当前**没有** `features/photo/`。旧文档中的照片归档页、详情页、批量导出页已移除。
 
 ---
 
-## 4. 数据库 Schema 与模板数据协议
+## 4. 数据层
 
-### 4.1 Drift 核心数据表定义
+### 4.1 Schema（`schemaVersion = 3`）
 
-| 表名 | 核心字段 | 说明 |
-| :--- | :--- | :--- |
-| **Projects** | `id` (TEXT PK UUID)<br>`name` (TEXT)<br>`address` (TEXT, 预设地址)<br>`clientUnit` (TEXT, 建设单位)<br>`contractorUnit` (TEXT, 施工单位)<br>`supervisorUnit` (TEXT, 监理单位)<br>`manager` (TEXT, 负责人)<br>`logoPath` (TEXT nullable)<br>`isCurrent` (BOOL default false)<br>`createdAt` (DATETIME)<br>`updatedAt` (DATETIME) | 工程项目基本信息。同一时刻至多有一个 `isCurrent = true` 的默认生效项目。 |
-| **Photos** | `id` (TEXT PK UUID)<br>`projectId` (TEXT FK -> Projects.id)<br>`partName` (TEXT, 施工部位)<br>`remark` (TEXT, 现场备注)<br>`shootTime` (DATETIME)<br>`wgs84Lat` (REAL nullable)<br>`wgs84Lng` (REAL nullable)<br>`addressText` (TEXT)<br>`locationSource` (TEXT: `live_gps` / `cached_gps` / `project_preset` / `failed`)<br>`orientation` (TEXT: `portrait` / `landscape`)<br>`originalPath` (TEXT)<br>`watermarkedPath` (TEXT)<br>`templateId` (TEXT)<br>`metadataJson` (TEXT, 拍摄瞬间信息快照)<br>`isImported` (BOOL default false) | 照片记录表。删除成品仅置空或重生成 `watermarkedPath`，绝不默认删除 `originalPath`。 |
-| **Templates** | `id` (TEXT PK UUID)<br>`name` (TEXT)<br>`schemaVersion` (INT default 1)<br>`isDefault` (BOOL default false)<br>`isPreset` (BOOL default false)<br>`configJson` (TEXT)<br>`createdAt` (DATETIME)<br>`updatedAt` (DATETIME) | 水印模板表。`configJson` 存放横竖屏双布局及元素绑定配置。 |
-| **QuickParts** | `id` (TEXT PK UUID)<br>`projectId` (TEXT FK -> Projects.id)<br>`partName` (TEXT)<br>`useCount` (INT default 1)<br>`lastUsedAt` (DATETIME) | 施工部位高频词表，供拍照页悬浮栏一键点选，按使用频次和最近时间排序。 |
+| 表 | 关键字段 | 说明 |
+|---|---|---|
+| `Projects` | `id` TEXT PK、`name`、`address`、`clientUnit`、`contractorUnit`、`supervisorUnit`、`manager`、`logoPath` nullable、`isCurrent`、`createdAt`、`updatedAt` | 同一时刻至多一个 `isCurrent = true`（应用层事务保证） |
+| `Photos` | `id`、`projectId` FK cascade、`partName`、`remark`、`shootTime`、`wgs84Lat/Lng`、`addressText`、`locationSource`、`orientation`、`originalPath`、`watermarkedPath`、`templateId`、`metadataJson`、`isImported` | 原图与成品路径分离；删除项目会级联删除记录 |
+| `Templates` | `id`、`name`、`schemaVersion`、`isDefault`、`isPreset`、`configJson`、`createdAt`、`updatedAt` | 预置模板不可删除，可复制后修改 |
+| `QuickParts` | `id`、`projectId` FK cascade、`partName`、`useCount`、`lastUsedAt` | 按 `useCount`、`lastUsedAt` 排序 |
 
-### 4.2 水印模板 JSON 数据协议（`configJson` 示例）
+数据库文件：`EngineeringSnapshot/engineering_snapshot.sqlite`，通过 `NativeDatabase.createInBackground` 打开。
 
-模板元素必须区分 `dynamicField`（动态绑定业务字段，不得写死文字）、`staticText`（静态标签）、`logoImage`（项目或企业 LOGO）和 `panelBackground`（半透明底板）。
+### 4.2 迁移与预置模板
 
-支持的标准 `fieldKey` 枚举：
-- `project_name`（工程名称）
-- `part_name`（施工部位）
-- `remark`（现场备注）
-- `shoot_time`（拍摄时间，支持格式配置如 `yyyy-MM-dd HH:mm:ss`）
-- `address`（定位地址）
-- `coordinates`（经纬度字符串）
-- `client_unit`（建设单位）
-- `contractor_unit`（施工单位）
-- `supervisor_unit`（监理单位）
-- `manager`（现场负责人）
+- v1 → v2：仅把仍是旧默认值的预置模板圆角升级为 22/24/20。
+- v2 → v3：仅把仍是旧默认值的横屏 `maxWidth` 从 0.52/0.54/0.56 收窄到 0.47/0.49/0.50。
+- `beforeOpen` 开启外键并调用 `ensurePresetTemplatesSeeded()` 幂等补种 4 套预置模板，同时为旧版工程标准款补入 `weather` 字段。
+- 迁移只改 `configJson`，没有 `ALTER TABLE`。
+
+### 4.3 `metadataJson` 快照协议
+
+```json
+{
+  "projectName": "XX 工程",
+  "partName": "1#楼三层梁板",
+  "remark": "钢筋验收",
+  "shootTime": "2026-11-30T10:20:30.000",
+  "address": "西安市雁塔区科技二路",
+  "wgs84Lat": 34.23,
+  "wgs84Lng": 108.88,
+  "locationSource": "live_gps",
+  "clientUnit": "建设单位",
+  "contractorUnit": "施工单位",
+  "supervisorUnit": "监理单位",
+  "manager": "张工",
+  "weather": "晴 18℃",
+  "logoPath": "/.../Logos/logo_xxx.png"
+}
+```
+
+### 4.4 存储目录
+
+```text
+EngineeringSnapshot/
+├── Projects/Project_{projectId}/
+│   ├── original/{photoId}.jpg
+│   └── watermarked/{photoId}_wm.jpg
+├── Logos/            # 自定义 logo_{projectId}_{ts}.png / 内置 builtin_{key}.png
+├── Templates/        # 导出的模板 JSON
+├── Backup/           # 导出的配置 JSON
+├── engineering_snapshot.sqlite
+└── app_settings.json
+```
+
+> 内置 LOGO 文件（`builtin_*.png`）在多个工程间共享，删除工程/切换 LOGO 时**不得删除**该文件；`deleteLogoFileIfExists` 已对此做保护。
+
+---
+
+## 5. 水印模板协议
+
+### 5.1 顶层结构
 
 ```json
 {
@@ -163,11 +202,12 @@ lib/
     "backgroundColor": "#99000000",
     "headerColor": "#E61565C0",
     "textColor": "#FFFFFFFF",
+    "bodyTextColor": "#FFFFFFFF",
     "accentColor": "#FFFFCA28",
     "baseFontSize": 32.0,
     "titleFontSize": 38.0,
     "fontWeight": "normal",
-    "borderRadius": 12.0,
+    "borderRadius": 22.0,
     "padding": 20.0,
     "lineSpacing": 1.35,
     "textShadow": true
@@ -198,124 +238,229 @@ lib/
     { "fieldKey": "project_name", "label": "工程名称", "visible": true, "isHeader": true },
     { "fieldKey": "part_name", "label": "施工部位", "visible": true },
     { "fieldKey": "shoot_time", "label": "拍摄时间", "visible": true },
+    { "fieldKey": "weather", "label": "当天天气", "visible": true },
     { "fieldKey": "address", "label": "拍摄地点", "visible": true },
     { "fieldKey": "coordinates", "label": "经 纬 度", "visible": true },
     { "fieldKey": "contractor_unit", "label": "施工单位", "visible": true },
     { "fieldKey": "supervisor_unit", "label": "监理单位", "visible": true },
     { "fieldKey": "remark", "label": "现场备注", "visible": true }
-  ]
+  ],
+  "sourcePresetId": "preset_engineering_standard"
 }
 ```
 
-### 4.3 内置 4 套预置模板规格
-1. **工程标准款**（默认）：蓝色标题栏 + 半透明深黑底板 + 完整工程信息表（项目名、施工部位、时间、地址、经纬度、施工/监理单位、备注），左下角停靠。
-2. **简洁款**：无色块纯文字 + 强文字描边/阴影，仅展示项目名、施工部位、时间、地址，最大化保留照片视野。
-3. **企业定制款**：突出顶部企业 LOGO 与工程标题栏，展示建设/施工/监理三方单位及负责人，适合正式报验与汇报。
-4. **竖屏专用款**：针对竖拍高构图优化，底部通栏紧凑排版（`maxWidth: 0.94`），适合柱体、幕墙立面、管井垂直拍摄。
+- `schemaVersion` 当前仅支持 1；导入更高版本会明确报错。
+- `baseShortSide` 默认 1080，限制在 360～2160。
+- `bodyTextColor` 可选，缺省回退 `textColor`，兼容旧模板。
+- `sourcePresetId` 可选，复制自定义模板时记录来源，用于“恢复默认”。
+
+### 5.2 字段 key
+
+`project_name`、`part_name`、`remark`、`shoot_time`、`address`、`coordinates`、`client_unit`、`contractor_unit`、`supervisor_unit`、`manager`、`weather`、`static_text`。
+
+- `shoot_time` 支持 `timeFormat`（如 `yyyy-MM-dd HH:mm:ss`），保存/导入时校验；非法格式回退默认格式。
+- `static_text` 使用 `staticText` 字段。
+- `address` 在来源为 `project_preset` 时自动追加「（预设）」；失败时显示「定位失败」。
+
+### 5.3 布局语义
+
+- `anchor`：九宫格锚点。**居中类锚点会忽略 x/y**；右/下类锚点在坐标接近边缘或越界时会贴边钳制。
+- `maxWidth`：面板最大宽度占画布宽度的比例，限制 0.25～0.98。
+- `scale`：整体缩放，限制 0.5～2.0；`opacity` 限制 0.1～1.0。
+- 超长文本按 `maxWidth` 自动折行，底板高度随内容撑开；内容超出画布时会被裁剪（已知限制，见第 9 节）。
+
+### 5.4 渲染管线
+
+```text
+Template.configJson
+  → WatermarkTemplateConfig.fromJsonString
+  → WatermarkCanvasDrawer.draw（预览 / 合成共用）
+  → PictureRecorder → Picture.toImage
+  → 原生 Bitmap JPEG（Android）或 PNG 兜底
+```
+
+- 输出最长边不超过 `2400px`，JPEG 质量默认 92。
+- Android 通过 MethodChannel `encodeRgbaToJpeg` 走原生编码；无原生通道时回退 PNG 写入（扩展名仍为 `.jpg`，相册写入靠 magic 识别）。
+- 预览与成品必须使用同一 `WatermarkCanvasDrawer`，不得各自实现排版。
+
+### 5.5 预置模板
+
+| ID | 名称 | 默认 | 特点 |
+|---|---|---|---|
+| `preset_engineering_standard` | 工程标准款 | 是 | 蓝色标题栏 + 深黑底板，完整工程信息 |
+| `preset_minimal` | 简洁款 | 否 | 无色块、强阴影，仅核心字段 |
+| `preset_enterprise` | 企业定制款 | 否 | 顶部 LOGO + 三方单位 + 负责人 |
+| `preset_portrait_special` | 竖屏专用款 | 否 | 底部通栏紧凑排版，竖拍优化 |
+
+预置模板不可删除；可在模板配置器中复制为自定义模板后修改。
 
 ---
 
-## 5. 核心功能与业务细节规范
+## 6. 核心流程
 
-1. **项目管理与 LOGO 管理**：
-   - 支持新建/编辑/删除项目，切换当前生效项目。
-   - LOGO 支持从系统相册选择并拷贝至 `/Logos/` 私有目录，避免原相册图片被删后失效。
-   - 删除项目时必须二次弹窗确认，并提供勾选框让用户决定“仅删除项目记录”或“同时清理该项目本地照片”。
-2. **拍照主页面与现场快捷操作**：
-   - 使用 `camera_android_camerax`，支持横竖屏自适应、前后摄切换、闪光灯模式、触摸对焦、双指变焦；通过 `WidgetsBindingObserver` 监听前后台切换，切回前台自动安全重建相机，杜绝黑屏。
-   - 页面叠加 `WatermarkPreviewWidget` 实时渲染当前选中模板。
-   - **施工部位与备注快捷条**：在拍照页底部/侧边提供一键展开的悬浮条，实时修改当前 `partName` 和 `remark`，下方列出当前项目的历史 `QuickParts` 标签，点一下即可切换，无需离开相机页。
-   - 快门按钮必须做**防连点异步锁**；拍照后依次执行：原图落盘 → 构造并保存 `metadata_json` 快照 → 调用 `WatermarkComposer` 合成成品 → 写入数据库 → 同步成品到系统相册。
-3. **相册导入补打水印**：
-   - 在相机页提供“相册补打”入口，支持单选或多选系统相册图片。
-   - 自动解析原图 EXIF 中的拍摄时间（`DateTimeOriginal`）和 GPS 坐标；若原图无 EXIF 信息，允许使用当前时间或项目预设地址。
-   - 弹窗确认施工部位与备注后，复用同一套 `WatermarkComposer` 合成成品并归档（标记 `isImported = true`）。
-4. **V1.0 务实版水印模板配置器**：
-   - 模板列表页支持：设为默认、复制模板、重命名、删除（预置模板不可删除，可复制修改）、导出为 `.json` 分享、从本地 `.json` 导入（需校验 `schemaVersion` 并处理字段缺省兼容）。
-   - 编辑页顶部提供**「竖屏布局 / 横屏布局」切换开关**，两套布局独立保存。
-   - 中间实时画布使用 `WatermarkPreviewWidget`，外层单个 `GestureDetector`（仅用 `onScale*`）支持自由拖动水印块位置并带边界约束。
-   - 底部面板包含 4 个 Tab：
-     - **位置**：九宫格一键停靠 + 整体缩放滑块 + 微调方向键（上下左右 1% 步进）。
-     - **字段**：开关各项业务字段显示、调整顺序、编辑标签前缀。
-     - **样式**：底板颜色与透明度、标题栏颜色、字号缩放、文字颜色与粗细、阴影开关。
-     - **LOGO**：LOGO 显示开关、位置、尺寸、透明度。
-   - 提供基于不可变配置快照栈的**撤销 / 重做**（最多保留 30 步）及“恢复默认”按钮。
-5. **照片归档、快照重合成与批量导出**：
-   - 支持按工程筛选、按日期（`yyyy-MM-dd`）分组展示网格缩略图、按施工部位/备注关键词搜索。
-   - 详情页支持一键切换对比**“水印成品 / 无水印原图”**；支持“重新生成水印”（切换模板或微调施工部位/备注后，基于原图和 `metadata_json` 快照重新渲染覆盖成品）。
-   - **按工程批量导出**：支持多选或按“项目 + 日期范围”一键导出至公开目录/系统相册或打包分享，默认文件命名规范为：`yyyyMMdd_HHmmss_项目名_施工部位_序号.jpg`（非法文件名字符自动替换为下划线）。
-6. **异常与离线边界**：
-   - 断网/飞行模式下，建项目、拍照、定位降级、合成、编辑模板、查看与重合成必须 100% 正常可用。
-   - 权限被拒（相机/定位/相册）时，给出清晰中文用途说明和跳转系统设置按钮，不崩溃。
-   - 长文本保护：项目名超 30 字、施工部位超 40 字时，Canvas 排版必须基于 `maxWidth` 自动折行并动态撑开底板高度，严禁文字截断或溢出画布边界。
+### 6.1 启动
 
----
+```text
+main()
+  → 初始化私有目录（AppStorageService）
+  → 读取 app_settings.json
+  → HomePage → CameraPage（首次访问数据库时 beforeOpen 幂等补种预置模板）
+  → 静默检查更新（有更新时弹窗）
+```
 
-## 6. 分阶段开发执行计划（严格按顺序推进）
+### 6.2 拍照与保存流水线
 
-> **执行规则**：请仅执行用户指定的当前阶段。每个阶段完成后，主动运行 `flutter analyze` 验证，并列出本阶段修改文件清单与真机测试步骤。
+1. 快门防连点锁 `_capturing`；同步快照工程、模板、部位、备注、定位、天气、拍摄时间。
+2. `CameraControllerManager.takePicture()`：与初始化/切摄/释放共用串行队列，避免生命周期竞态。
+3. 快门解锁后，保存任务进入 `_saveQueue` 串行后台队列。
+4. `PhotoCapturePipeline.processPhoto`：
+   - 原图复制到 `Projects/Project_{id}/original/`
+   - 构造 `WatermarkRenderContext` 并序列化为 `metadataJson`
+   - `WatermarkComposer.composeFromFile` 合成成品
+   - 写 `Photos` 表
+   - 更新 `QuickParts` 频次（失败不影响照片入库）
+   - 可选同步系统相册
+   - 删除相机临时文件（相册导入文件不删除）
 
-### 阶段 1：工程骨架、依赖配置与 Drift 数据层
-- **目标**：搭建干净的分层架构、权限配置、数据库与文件目录服务。
-- **具体任务**：
-  1. 配置 `pubspec.yaml` 所需依赖；配置 `AndroidManifest.xml` 相机、定位、存储/媒体权限（兼容 Android 13+）。
-  2. 创建第 3.1 节规定的完整目录骨架和基础路由/主题。
-  3. 用 Drift 实现 `Projects`、`Photos`、`Templates`、`QuickParts` 四张表、DAO 及数据库单实例 Provider。
-  4. 实现 `AppStorageService`（目录初始化与路径管理）及 `preset_templates.dart`（首次启动自动向数据库写入 4 套预置模板）。
-  5. 运行 `build_runner` 生成代码并通过 `flutter analyze`。
-- **验收标准**：App 可正常启动，能读写四张表并初始化预置模板与私有目录。
+### 6.3 相册补打
 
-### 阶段 2：纯 Canvas 水印渲染核心与离屏合成器
-- **目标**：独立攻克最核心的渲染一致性与内存安全问题。
-- **具体任务**：
-  1. 实现 `WatermarkTemplate`、`WatermarkLayout`、`WatermarkField`、`WatermarkRenderContext` 模型与 JSON 序列化/版本兼容逻辑。
-  2. 实现 `WatermarkCanvasDrawer`（纯 `dart:ui` 绘制，支持短边 1080 比例缩放、多行自动换行撑开底板、LOGO 渲染、九宫格对齐、横竖屏布局选择）。
-  3. 实现 `WatermarkPreviewWidget`（`CustomPaint` 包装）和 `WatermarkComposer`（原图超 3000px 降采样、EXIF 方向修正、`PictureRecorder` 离屏合成 JPEG、`try-finally` 显式释放所有原生图像资源）。
-  4. 编写独立的 `WatermarkDebugPage` 测试页，同时展示 `CustomPaint` 实时预览与实际合成出的图片文件，支持切换横图/竖图和超长文本压力测试。
-- **验收标准**：调试页中预览与合成成品位置、字号、换行完全一致；单张合成耗时 < 2 秒；连续合成 20 张高清图无内存泄漏或闪退。
+- `image_picker.pickMultiImage()` 多选。
+- 逐张读取 EXIF：拍摄时间、GPS；有坐标时尝试逆地理，失败回退项目预设地址。
+- 统一走 `processPhoto`，标记 `isImported = true`。
+- 单张失败不打断整批，返回成功/失败清单。
 
-### 阶段 3：项目管理、LOGO 管理与高频施工部位
-- **目标**：完成工程基础信息维护闭环。
-- **具体任务**：
-  1. 开发项目列表页、新建/编辑项目页（包含项目名、预设地址、三方参建单位、负责人、企业 LOGO 选择与拷贝至私有目录）。
-  2. 实现“切换当前默认项目”和“删除项目二次确认（可选是否同步清理照片）”逻辑。
-  3. 实现 `QuickParts` 常用施工部位的增删改查与频次排序服务。
-- **验收标准**：可新建多个项目、上传不同 LOGO、切换当前项目，杀掉 App 重启后持久化数据完整。
+### 6.4 定位与天气
 
-### 阶段 4：CameraX 高清相机、定位降级与相册补打水印
-- **目标**：跑通工地现场核心拍摄与补打闭环。
-- **具体任务**：
-  1. 实现 `coordinate_converter.dart`（WGS-84 转 GCJ-02）、`geocoding_service.dart`（高德/腾讯可插拔逆地理编码）和 `location_service.dart`（4 秒超时 + 三级降级策略）。
-  2. 开发相机拍照页：集成 `camera_android_camerax`，支持横竖屏、前后摄、闪光灯、触摸对焦、变焦与前后台生命周期重连。
-  3. 在相机页叠加 `WatermarkPreviewWidget`，增加可展开的悬浮“施工部位/备注快捷条”（集成 `QuickParts` 点选与快速录入）。
-  4. 实现防连点拍照异步流水线：原图落盘 → 固化 `metadata_json` → 合成成品 → 入库 → 通过 `gal` 同步至系统相册。
-  5. 实现“相册补打”入口：读取选中图片 EXIF 时间与经纬度，确认部位后走统一合成管线入库。
-- **验收标准**：安卓真机横拍、竖拍、飞行模式拍、切后台返回重拍、相册补打均正常，方向不倒置，系统相册可实时看到带水印成品图。
+- `LocationService.resolveLocation` 总预算 4 秒。
+- Android 并发请求高精度 GPS 与网络定位，精度 ≤35m 提前返回，否则取更优者；定位阶段最多占 2.8 秒，为逆地理留时间。
+- 缓存新鲜度按定位 fix 自身时间判断：高精度 5 分钟，粗略（>80m）30 秒。
+- 天气：`Open-Meteo /v1/forecast?current_weather=true`，免 Key；相机页 30 分钟内不重复请求，离线静默保留。
 
-### 阶段 5：V1.0 务实版水印模板配置器
-- **目标**：交付稳定顺手的模板自定义与导入导出能力。
-- **具体任务**：
-  1. 开发模板管理列表页（展示 4 套预置 + 自定义模板，支持设默认、复制、重命名、删除、JSON 导出分享与导入校验）。
-  2. 开发模板配置编辑页：顶部切换横/竖屏布局；中间 `WatermarkPreviewWidget` 配合单个 `GestureDetector`（仅 `onScale*`）实现带边界约束的自由拖动；底部提供位置/字段/样式/LOGO 四大配置面板及微调按钮。
-  3. 实现最多 30 步的状态快照栈撤销/重做与恢复默认功能。
-- **验收标准**：横竖屏分别配置不同位置保存后，回相机横竖拍各自精准生效；模板导出 JSON 删除后再导入，配置完全一致。
+### 6.5 配置共享
 
-### 阶段 6：照片归档管理、快照重合成、批量导出与设置页
-- **目标**：完成工程资料整理、交付与系统备份闭环。
-- **具体任务**：
-  1. 开发照片管理页：按工程筛选、按日期分组缩略图、按施工部位关键词搜索。
-  2. 开发照片详情页：支持一键切换对比原图与成品图、独立删除成品、基于原图与 `metadata_json` 快照重新合成水印（可换模板/改部位）。
-  3. 实现按“项目 + 日期”或手动多选的批量导出功能，支持自定义文件命名规则（默认 `日期_项目名_施工部位_序号.jpg`）。
-  4. 开发设置页：逆地理编码 API Key 配置、自动同步系统相册开关、数据库与模板一键备份恢复。
-- **验收标准**：修改工程名后对旧照片重合成水印，旧照片仍正确保持历史快照项目名；批量导出 20 张照片命名规范准确。
+- 文件：`ConfigTransferBundle.toPrettyJsonString()` 写入 `Backup/工程水印配置_{项目}_{时间}.json`，通过原生分享面板发送。
+- 口令：`GCSP1:` + gzip + base64Url，可直接发微信；自定义 LOGO 字节不入口令，导入时保留接收方 LOGO。
+- 导入：支持文件（原生文件选择器）与粘贴口令；校验 `format`、`bundleVersion`、`schemaVersion`、时间格式、LOGO 大小。
+- 输入上限：原始文本 8MB；口令压缩数据 2MB；解压后 8MB（防解压炸弹）。
+- 导入会覆盖当前工程名称/单位/负责人/地址、LOGO、常用部位、当前默认模板配置与显示偏好；不会删除历史照片。
+
+### 6.6 在线升级
+
+1. 优先请求 `https://seerking.com/downloads/gongcheng-suipai/latest.json`。
+2. 失败回退 `https://api.github.com/repos/seerking/gongcheng-suipai/releases/latest`。
+3. Android 原生 `HttpURLConnection` 下载（支持 302/307/308），进度通过 MethodChannel 回传。
+4. 下载完成后按清单 `sizeBytes` 校验文件大小；不一致删除并提示重下。
+5. 检查“安装未知应用”权限，必要时跳系统设置；授权返回后自动继续安装。
+6. 下载失败提供浏览器下载兜底。
 
 ---
 
-## 7. 真机验收与质量基准
+## 7. 页面与交互边界
 
-在完成 V1.0 前，必须通过以下 5 项真机实测：
-1. **EXIF 方向实测**：真机分别竖拍、左横拍、右横拍，确认画面与水印方向均完全正向。
-2. **连拍内存压测**：连续拍摄并合成 30 张 1200 万像素以上照片，确认单张合成耗时 `< 2s`，峰值内存 `< 512MB` 且拍完后内存平稳回落。
-3. **极端断网实测**：开启飞行模式或拒绝定位权限拍照，确认不卡死、不崩溃，地址严格按降级规则展示。
-4. **长文本溢出实测**：输入 30 字项目名 + 40 字施工部位，确认自动折行且底板自然撑开，无截断和越界。
-5. **数据防丢失实测**：拍照后在手机系统相册对应工程目录中能直接找到成品图，且应用内原图独立完好。
+- **相机页**：顶部工程名/定位状态/4:3/闪光灯/前后摄/设置；中央取景 + 实时水印；悬浮常用部位条；底部相册入口/快门/水印设置。
+- **水印设置页**：工程信息、内置/相册 LOGO、天气、经纬度显示与自定义坐标、地址精简档位、常用部位管理、进入模板配置器。
+- **模板配置器**：横/竖布局切换、九宫格、缩放、最大宽度、1% 微调、字段、样式、LOGO、撤销/重做（30 步）、恢复默认。
+- **设置页**：导出文件分享、复制配置口令、从文件导入、粘贴口令导入、版本检查与关于。
+
+**不在当前范围**（旧 V1.0 计划已裁剪）：
+
+- 照片归档列表、按日期/项目浏览、详情对比、重新合成、批量导出
+- 独立项目列表/多项目管理 UI
+- 高德/腾讯 API Key 配置、数据库/模板备份恢复、调试页
+- 任意角度旋转水印
+
+如产品决定恢复，需单独立项并同步更新本文。
+
+---
+
+## 8. 开发、测试与发布
+
+### 8.1 命令
+
+```bash
+flutter pub get
+dart run build_runner build --delete-conflicting-outputs
+flutter analyze
+flutter test
+flutter build apk --release --target-platform android-arm64
+```
+
+### 8.2 测试
+
+`test/` 下按阶段与回归拆分：
+
+- `widget_test.dart`：骨架、目录、预置模板
+- `stage2_watermark_and_update_test.dart`：合成尺寸、资源释放、版本比较
+- `stage3_project_and_quick_parts_test.dart`：项目/LOGO/常用部位
+- `stage4_location_and_pipeline_test.dart`：坐标转换、四级降级、拍照管线、相册导出
+- `stage5_template_configurator_test.dart`：撤销栈、模板 CRUD、颜色/透明度、v2/v3 迁移
+- `config_transfer_test.dart`：配置导出/导入、口令、异常输入
+- `regression_fixes_test.dart`：历史缺陷回归（定位来源、坐标校验、EXIF、升级、共享 LOGO 等）
+
+> 新增缺陷修复应优先补一条对应回归测试。
+
+### 8.3 发布
+
+- `pubspec.yaml` 版本号形如 `1.0.29+30`。
+- 推送 `v1.0.29` tag 触发 `.github/workflows`：
+  - `flutter analyze`
+  - 构建 arm64 Release APK
+  - 创建 GitHub Release
+  - 生成 `latest.json`（`version`、`tagName`、`apkUrl`、`apkFileName`、`sizeBytes`、`releaseNotes`）并推送到下载镜像
+- 签名 Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。
+
+---
+
+## 9. 已知问题与优化路线
+
+以下为当前代码审查确认、尚未完全解决的问题，按优先级排列：
+
+### P0
+
+1. **水印内容超高被裁切**：`WatermarkCanvasDrawer` 用 `min(canvasHeight, ...)` 截断总高，但正文仍按原坐标绘制并被 `clipRRect` 裁掉；9 字段 + 长文本 + 大缩放时底部内容可能丢失，底板还可能铺满整张照片。需要“测量后缩字号/减行”或分页式适配。
+2. **模板编辑页锚点与拖动坐标不一致**：居中/贴边锚点会忽略 `x/y`，而编辑页用哨兵值表示锚点，拖动第一帧可能瞬移，微调在部分方向无效。应基于 `WatermarkPanelBounds` 换算实际左上角后再切换为自由坐标。
+3. **配置导入非原子**：工程、LOGO、常用部位、模板、设置分步写入，任一步失败会留下半套配置；导入前应自动备份并提供回滚。
+
+### P1
+
+4. **定位 4 秒预算未覆盖权限/系统状态调用**：`isLocationServiceEnabled`、`checkPermission`、`requestPermission` 仍是裸 await，用户不响应权限框时会超过 4 秒。
+5. **天气无持久化时间戳**：离线跨天/跨城市时可能继续显示旧天气；建议增加 `weatherFetchedAt`/坐标并按 TTL 失效。
+6. **数据库无索引/唯一约束**：`Photos.projectId`、`shootTime`、`QuickParts.projectId` 未建索引；`isCurrent`、`isDefault`、QuickParts 同名仅靠应用层事务保证。新增需升 `schemaVersion = 4` 并写迁移。
+7. **更新包无 SHA-256**：目前只校验清单 `sizeBytes`；被替换/篡改的同签名包缺少内容校验。
+8. **相册同步失败静默**：`Photos` 无同步状态字段，写入失败只返回 false，UI 无提示、无法补同步。
+
+### P2
+
+9. 水印模板解析在相机页按 `configJson` 缓存，但损坏配置在拍摄端仍会失败；可统一在加载/保存时校验。
+10. 相册补打逐张读取全量字节，内存峰值为文件 2～3 倍；可改为流式/单次解码。
+11. `Photos` 单表全量查询方法仍保留，但当前无照片浏览 UI；恢复归档功能前应先补分页/索引。
+12. 时间格式每个时间字段每帧校验一次，可缓存 `DateFormat`。
+13. CI 发布工作流只执行 `flutter analyze`，尚未执行 `flutter test`；建议新增独立的 push/PR 测试工作流。
+
+### 近期已落地（本次审查修复）
+
+- 相机初始化/拍照/切摄/释放串行化，降低 controller 泄漏与后台占用摄像头风险。
+- 水印 `Paragraph` 绘制后统一 `dispose`，减少预览/拖动时的原生内存压力。
+- 相机会按 `configJson` 缓存模板解析，避免每秒重复 JSON 解码；损坏配置回退标准模板。
+- 合成阶段提前释放源图/LOGO/Picture/Codec，LOGO 解码失败降级为无 LOGO。
+- 内置企业 LOGO 跨工程共享，删除工程/切换 LOGO 时不再误删 `builtin_*.png`。
+- 水印设置页文本框监听补全，只改文字后返回也会触发“放弃修改”确认。
+- 升级包下载完成后校验大小，不完整时删除并提示重下；下载中禁止返回键关闭弹窗。
+- 配置口令限制原始/压缩/解压后大小，经纬度必须成对有效；超 3MB 自定义 LOGO 标记为“已省略”而不是静默清空。
+- EXIF GPS 分/秒范围校验，避免拼出错误坐标。
+- 定位缓存改用 fix 自身时间，粗略定位缓存按 30 秒过期。
+- 常用部位频次统计失败不再影响照片入库。
+
+---
+
+## 10. 验收清单（改动后至少覆盖）
+
+- [ ] `flutter analyze` 零 Error。
+- [ ] `flutter test` 全绿（无 Flutter 环境时至少说明未执行原因）。
+- [ ] 横拍 / 竖拍 / 倒置 / 锁屏方向下，预览与成品水印方向一致。
+- [ ] 连续拍摄 20 张，后台保存队列不丢图，内存平稳。
+- [ ] 飞行模式拍照：定位按降级规则展示，不崩溃、不阻塞快门。
+- [ ] 相册补打含 EXIF GPS 与无 EXIF 图片各一张。
+- [ ] 模板修改横/竖布局后，回相机页分别生效。
+- [ ] 配置导出 → 删除 → 导入，工程/LOGO/模板/设置一致。
+- [ ] 升级弹窗：正常下载、断流重下、浏览器兜底均可用。

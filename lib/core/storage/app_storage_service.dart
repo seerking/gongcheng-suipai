@@ -209,6 +209,11 @@ class AppStorageService {
     if (!p.isWithin(normalizedLogos, normalizedTarget)) {
       return;
     }
+    // 内置企业 LOGO（builtin_*.png）由多个工程共享，删除单个工程时不能连带删除，
+    // 否则其他仍在使用该 LOGO 的工程会丢失图片。
+    if (p.basename(normalizedTarget).startsWith('builtin_')) {
+      return;
+    }
     final file = File(normalizedTarget);
     if (await file.exists()) {
       await file.delete();

@@ -161,11 +161,14 @@ class PhotoCapturePipeline {
     );
 
     if (partName.trim().isNotEmpty) {
-      await quickPartsDao.recordUsage(
-        id: _uuid.v4(),
-        projectId: project.id,
-        partName: partName.trim(),
-      );
+      // 使用频次仅用于快捷词排序，属于非关键统计；失败不应让已入库的照片被判定为拍摄失败。
+      try {
+        await quickPartsDao.recordUsage(
+          id: _uuid.v4(),
+          projectId: project.id,
+          partName: partName.trim(),
+        );
+      } catch (_) {}
     }
 
     // 5. 自动同步一份成品图至系统相册专属工程目录（红线 6 双保险）。

@@ -100,6 +100,12 @@ class WatermarkComposer {
       final rawW = srcDescriptor.width;
       final rawH = srcDescriptor.height;
 
+      // 尺寸读取完成后立即释放描述符与缓冲，避免与后续解码的像素数据同时驻留。
+      srcDescriptor.dispose();
+      srcDescriptor = null;
+      srcBuffer.dispose();
+      srcBuffer = null;
+
       int? targetWidth;
       int? targetHeight;
       if (math.max(rawW, rawH) > maxLongSidePx) {
@@ -125,13 +131,22 @@ class WatermarkComposer {
           logoPath.trim().isNotEmpty) {
         final logoFile = File(logoPath);
         if (await logoFile.exists()) {
-          final logoBytes = await logoFile.readAsBytes();
-          logoCodec = await ui.instantiateImageCodec(
-            logoBytes,
-            targetWidth: 512,
-          );
-          final logoFrame = await logoCodec.getNextFrame();
-          logoImage = logoFrame.image;
+          // LOGO 损坏/格式不支持不应让整张照片合成失败：失败时按“无 LOGO”继续。
+          try {
+            final logoBytes = await logoFile.readAsBytes();
+            logoCodec = await ui.instantiateImageCodec(
+              logoBytes,
+              targetWidth: 512,
+              allowUpscaling: false,
+            );
+            final logoFrame = await logoCodec.getNextFrame();
+            logoImage = logoFrame.image;
+          } catch (_) {
+            logoImage?.dispose();
+            logoImage = null;
+            logoCodec?.dispose();
+            logoCodec = null;
+          }
         }
       }
 
@@ -209,6 +224,18 @@ class WatermarkComposer {
 
       picture = recorder.endRecording();
       composedImage = await picture.toImage(width, height);
+
+      // 成品已栅格化，尽早释放源图、LOGO 与画布资源，降低 JPEG 编码阶段的内存峰值。
+      picture.dispose();
+      picture = null;
+      srcImage.dispose();
+      srcImage = null;
+      srcCodec?.dispose();
+      srcCodec = null;
+      logoImage?.dispose();
+      logoImage = null;
+      logoCodec?.dispose();
+      logoCodec = null;
 
       // 4. 输出成品文件（Android 走原生高速 JPEG 编码，非 Android/测试环境回退 PNG）。
       await _writeComposedImage(
@@ -342,7 +369,11 @@ class WatermarkComposer {
         await _encoderChannel.invokeMethod<String>(
           'encodeRgbaToJpeg',
           <String, Object?>{
-            'rgbaBytes': rgbaData.buffer.asUint8List(),
+            // ByteData 可能是底层缓冲的视图，按 offset/length 切片避免传错起始字节。
+            'rgbaBytes': rgbaData.buffer.asUint8List(
+              rgbaData.offsetInBytes,
+              rgbaData.lengthInBytes,
+            ),
             'width': image.width,
             'height': image.height,
             'quality': jpegQuality,

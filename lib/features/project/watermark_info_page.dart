@@ -78,7 +78,26 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
   @override
   void initState() {
     super.initState();
+    // TextField 的文本变化默认不会触发本页 setState，脏检查会停留在旧值导致返回时静默丢修改。
+    for (final controller in <TextEditingController>[
+      _nameController,
+      _addressController,
+      _latController,
+      _lngController,
+      _clientController,
+      _contractorController,
+      _supervisorController,
+      _managerController,
+    ]) {
+      controller.addListener(_handleTextChanged);
+    }
     _loadInitialData();
+  }
+
+  void _handleTextChanged() {
+    if (_loaded && mounted) {
+      setState(() {});
+    }
   }
 
   String _currentSnapshot() {

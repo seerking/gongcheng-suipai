@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:camera/camera.dart';
@@ -16,6 +17,22 @@ class CameraControllerManager {
   bool _isInitializing = false;
   bool _isDisposed = false;
 
+  /// 串行化相机生命周期操作（初始化 / 拍照 / 切摄 / 释放 / 重建），
+  /// 避免初始化未完成时切后台、拍照瞬间切摄等场景并发创建或释放 CameraController。
+  Future<void> _serialQueue = Future<void>.value();
+
+  Future<T> _runSerialized<T>(Future<T> Function() action) async {
+    final previous = _serialQueue;
+    final gate = Completer<void>();
+    _serialQueue = gate.future;
+    await previous;
+    try {
+      return await action();
+    } finally {
+      gate.complete();
+    }
+  }
+
   CameraController? get controller => _controller;
   List<CameraDescription> get cameras => _cameras;
   FlashMode get flashMode => _flashMode;
@@ -28,8 +45,16 @@ class CameraControllerManager {
   /// 初始化相机（默认优先后置主摄）。
   Future<void> initialize({
     CameraLensDirection preferredDirection = CameraLensDirection.back,
+  }) {
+    return _runSerialized(
+      () => _initializeInternal(preferredDirection: preferredDirection),
+    );
+  }
+
+  Future<void> _initializeInternal({
+    required CameraLensDirection preferredDirection,
   }) async {
-    if (_isInitializing || _isDisposed) return;
+    if (_isDisposed || isReady) return;
     _isInitializing = true;
     try {
       if (_cameras.isEmpty) {
@@ -38,6 +63,7 @@ class CameraControllerManager {
       if (_cameras.isEmpty) {
         throw CameraException('NO_CAMERA', '当前设备未检测到可用摄像头');
       }
+      if (_isDisposed) return;
 
       final preferredIndex = _cameras.indexWhere(
         (c) => c.lensDirection == preferredDirection,
@@ -52,20 +78,27 @@ class CameraControllerManager {
     }
   }
 
-  /// 切换前后摄像头。
-  Future<void> switchCamera() async {
-    if (_cameras.length < 2 || _isInitializing || _isDisposed) return;
+  /// 切换前后摄像头；返回是否真正切换成功（失败但恢复原摄像头时返回 false）。
+  Future<bool> switchCamera() {
+    return _runSerialized(_switchCameraInternal);
+  }
+
+  Future<bool> _switchCameraInternal() async {
+    if (_cameras.length < 2 || _isInitializing || _isDisposed) return false;
     final prevIndex = _selectedCameraIndex;
     _selectedCameraIndex = (_selectedCameraIndex + 1) % _cameras.length;
     _isInitializing = true;
     try {
       await _createAndInitController(_cameras[_selectedCameraIndex]);
+      return true;
     } catch (_) {
       _selectedCameraIndex = prevIndex;
       try {
         await _createAndInitController(_cameras[prevIndex]);
-      } catch (_) {}
-      rethrow;
+        return false;
+      } catch (_) {
+        rethrow;
+      }
     } finally {
       _isInitializing = false;
     }
@@ -123,16 +156,22 @@ class CameraControllerManager {
   }
 
   /// 执行高清拍照并返回临时照片文件。
-  Future<XFile> takePicture() async {
-    final ctrl = _controller;
-    if (ctrl == null || !ctrl.value.isInitialized) {
-      throw CameraException('NOT_READY', '相机尚未就绪');
-    }
-    return ctrl.takePicture();
+  Future<XFile> takePicture() {
+    return _runSerialized(() async {
+      final ctrl = _controller;
+      if (ctrl == null || !ctrl.value.isInitialized) {
+        throw CameraException('NOT_READY', '相机尚未就绪');
+      }
+      return ctrl.takePicture();
+    });
   }
 
   /// 应用退到后台时安全释放相机，杜绝返回前台黑屏。
-  Future<void> releaseForBackground() async {
+  Future<void> releaseForBackground() {
+    return _runSerialized(_releaseInternal);
+  }
+
+  Future<void> _releaseInternal() async {
     final prev = _controller;
     _controller = null;
     if (prev != null) {
@@ -141,10 +180,16 @@ class CameraControllerManager {
   }
 
   /// 应用回到前台时安全重建相机。
-  Future<void> resumeFromBackground() async {
+  Future<void> resumeFromBackground() {
+    return _runSerialized(_resumeInternal);
+  }
+
+  Future<void> _resumeInternal() async {
     if (_isDisposed) return;
     if (_cameras.isEmpty) {
-      await initialize();
+      await _initializeInternal(
+        preferredDirection: CameraLensDirection.back,
+      );
       return;
     }
     if (_controller == null || !_controller!.value.isInitialized) {
@@ -220,6 +265,6 @@ class CameraControllerManager {
 
   Future<void> dispose() async {
     _isDisposed = true;
-    await releaseForBackground();
+    await _runSerialized(_releaseInternal);
   }
 }

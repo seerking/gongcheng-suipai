@@ -68,6 +68,7 @@ class _WatermarkPreviewWidgetState extends State<WatermarkPreviewWidget> {
       codec = await ui.instantiateImageCodec(
         bytes,
         targetWidth: 512,
+        allowUpscaling: false,
       );
       final frame = await codec.getNextFrame();
       if (!mounted || token != _loadToken) {

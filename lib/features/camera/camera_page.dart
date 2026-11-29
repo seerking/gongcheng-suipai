@@ -14,6 +14,7 @@ import '../../core/location/location_service.dart';
 import '../../core/location/weather_service.dart';
 import '../../core/watermark/engine/watermark_preview_widget.dart';
 import '../../core/watermark/models/watermark_models.dart';
+import '../../core/watermark/presets/preset_templates.dart';
 import '../project/project_service.dart';
 import '../project/watermark_info_page.dart';
 import '../settings/app_settings_service.dart';
@@ -60,6 +61,9 @@ class _CameraPageState extends ConsumerState<CameraPage>
   Future<void> _saveQueue = Future<void>.value();
   int _pendingSaveCount = 0;
 
+  /// 默认工程创建的单飞 Future，避免无项目时同时触发两次创建。
+  Future<Project>? _ensuringProject;
+
   /// 默认开启 4:3 工程照片比例（竖拍 3:4 / 横拍 4:3），可一键切换原比例。
   bool _forceFourByThree = true;
 
@@ -77,6 +81,10 @@ class _CameraPageState extends ConsumerState<CameraPage>
   bool _locating = false;
   bool _fetchingWeather = false;
   DateTime? _lastWeatherFetchedAt;
+
+  /// 缓存已解析的模板配置：页面每秒刷新拍摄时间时无需重复 JSON 解码。
+  String? _cachedTemplateJson;
+  WatermarkTemplateConfig? _cachedTemplateConfig;
 
   // 触摸对焦提示环与双指变焦状态（严禁在同 GestureDetector 混用 onPanUpdate 与 onScaleUpdate）
   Offset? _focusRingPosition;
@@ -126,11 +134,13 @@ class _CameraPageState extends ConsumerState<CameraPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused) {
-      _cameraManager.releaseForBackground().then((_) {
-        if (mounted) setState(() {});
-      });
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      // 仅在真正退到后台时释放相机；inactive（权限弹窗、通知栏等）不拆相机，避免黑屏重连。
+      unawaited(
+        _cameraManager.releaseForBackground().then((_) {
+          if (mounted) setState(() {});
+        }).catchError((Object _) {}),
+      );
     } else if (state == AppLifecycleState.resumed) {
       _resumeCameraSafely();
       _refreshLocation(requestPermission: false);
@@ -140,6 +150,9 @@ class _CameraPageState extends ConsumerState<CameraPage>
   void _startClock() {
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
+      // 被设置页/水印页覆盖时不刷新水印时间，返回相机页后由下一次 tick 自动追上。
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return;
       setState(() {
         _now = DateTime.now();
       });
@@ -191,16 +204,28 @@ class _CameraPageState extends ConsumerState<CameraPage>
     bool showFeedbackOnFailure = false,
   }) async {
     if (_locating) return;
+    final locationService = ref.read(locationServiceProvider);
+    final currentProject = ref.read(currentProjectProvider).asData?.value;
+    final detailLevel = ref.read(appSettingsProvider).addressDetailLevel;
     setState(() {
       _locating = true;
     });
-    final currentProject = ref.read(currentProjectProvider).asData?.value;
-    final detailLevel = ref.read(appSettingsProvider).addressDetailLevel;
-    final res = await ref.read(locationServiceProvider).resolveLocation(
-          projectPresetAddress: currentProject?.address,
-          requestPermissionIfNeeded: requestPermission,
-          addressDetailLevel: detailLevel,
-        );
+
+    LocationResult res;
+    try {
+      res = await locationService.resolveLocation(
+        projectPresetAddress: currentProject?.address,
+        requestPermissionIfNeeded: requestPermission,
+        addressDetailLevel: detailLevel,
+      );
+    } catch (e) {
+      // 定位服务自身异常时也不能让“定位中”永久卡住，按失败降级展示。
+      res = LocationResult(
+        addressText: '定位失败',
+        locationSource: LocationSourceType.failed,
+        failureReason: '定位异常：$e',
+      );
+    }
     if (!mounted) return;
     setState(() {
       _location = res;
@@ -285,6 +310,29 @@ class _CameraPageState extends ConsumerState<CameraPage>
       if (t.isDefault) return t;
     }
     return templates.first;
+  }
+
+  /// 按 configJson 缓存模板解析结果；配置损坏时回退到工程标准款，避免相机页红屏。
+  WatermarkTemplateConfig? _resolveActiveConfig(Template? template) {
+    final json = template?.configJson;
+    if (json == null) return null;
+    if (json == _cachedTemplateJson) return _cachedTemplateConfig;
+
+    WatermarkTemplateConfig? parsed;
+    try {
+      parsed = WatermarkTemplateConfig.fromJsonString(json);
+    } catch (_) {
+      try {
+        parsed = WatermarkTemplateConfig.fromJsonString(
+          PresetTemplates.all.first.configJson,
+        );
+      } catch (_) {
+        parsed = null;
+      }
+    }
+    _cachedTemplateJson = json;
+    _cachedTemplateConfig = parsed;
+    return parsed;
   }
 
   WatermarkRenderContext _buildPreviewContext(
@@ -381,7 +429,26 @@ class _CameraPageState extends ConsumerState<CameraPage>
     return base;
   }
 
-  Future<Project> _ensureActiveWatermarkProfile() async {
+  Future<Project> _ensureActiveWatermarkProfile() {
+    final inflight = _ensuringProject;
+    if (inflight != null) return inflight;
+
+    final completer = Completer<Project>();
+    _ensuringProject = completer.future;
+    _ensureActiveWatermarkProfileInternal().then(
+      (project) {
+        _ensuringProject = null;
+        completer.complete(project);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        _ensuringProject = null;
+        completer.completeError(error, stackTrace);
+      },
+    );
+    return completer.future;
+  }
+
+  Future<Project> _ensureActiveWatermarkProfileInternal() async {
     final existing = ref.read(currentProjectProvider).asData?.value ??
         await ref.read(projectsDaoProvider).getCurrentProject();
     if (existing != null) return existing;
@@ -423,6 +490,9 @@ class _CameraPageState extends ConsumerState<CameraPage>
 
     final template = _resolveActiveTemplate(templates);
     if (template == null) return;
+
+    // 提前取好流水线，避免拍照期间页面被销毁后继续访问 ref 导致已拍照片丢失。
+    final pipeline = ref.read(photoCapturePipelineProvider);
 
     // 检查通过后立即同步置锁，防止冷启动异步加载项目期间快速连点触发双次拍照
     setState(() {
@@ -484,7 +554,6 @@ class _CameraPageState extends ConsumerState<CameraPage>
     if (captured == null) return;
 
     final sourcePath = captured.path;
-    final pipeline = ref.read(photoCapturePipelineProvider);
     final weatherSnapshot = settings.showWeather ? settings.weatherText : '';
 
     if (mounted) {
@@ -705,9 +774,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
     final settings = ref.watch(appSettingsProvider);
     final effectiveLoc = _resolveEffectiveLocation(currentProject, settings);
     final previewContext = _buildPreviewContext(currentProject, settings);
-    final activeConfig = activeTemplate == null
-        ? null
-        : WatermarkTemplateConfig.fromJsonString(activeTemplate.configJson);
+    final activeConfig = _resolveActiveConfig(activeTemplate);
 
     final uiIsLandscape =
         MediaQuery.of(context).orientation == Orientation.landscape;
@@ -865,10 +932,31 @@ class _CameraPageState extends ConsumerState<CameraPage>
                       color: Colors.white,
                       size: 21,
                     ),
-                    onPressed: () async {
-                      await _cameraManager.switchCamera();
-                      if (mounted) setState(() {});
-                    },
+                    onPressed: (_capturing || _importing)
+                        ? null
+                        : () async {
+                            try {
+                              final switched =
+                                  await _cameraManager.switchCamera();
+                              if (!mounted) return;
+                              if (!switched) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('切换摄像头失败，已恢复当前摄像头'),
+                                  ),
+                                );
+                              }
+                              setState(() {
+                                _cameraError = null;
+                              });
+                            } catch (e) {
+                              if (mounted) {
+                                setState(() {
+                                  _cameraError = '切换摄像头失败：$e\n可点击「重试打开相机」。';
+                                });
+                              }
+                            }
+                          },
                   ),
                   IconButton(
                     visualDensity: VisualDensity.compact,
