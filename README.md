@@ -4,7 +4,7 @@
 
 > 本仓库同时用作**版本发布渠道**：推送 `vX.Y.Z` tag 会触发 GitHub Actions 构建 arm64 Release APK，并生成 `latest.json` 更新清单。
 
-当前版本：`1.0.28+29`（以 `pubspec.yaml` 为准）
+当前版本：`1.0.29+30`（以 `pubspec.yaml` 为准）
 
 ## 当前能力
 
