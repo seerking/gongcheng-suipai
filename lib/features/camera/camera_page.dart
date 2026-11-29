@@ -935,12 +935,14 @@ class _CameraPageState extends ConsumerState<CameraPage>
                     onPressed: (_capturing || _importing)
                         ? null
                         : () async {
+                            final messenger =
+                                ScaffoldMessenger.of(context);
                             try {
                               final switched =
                                   await _cameraManager.switchCamera();
                               if (!mounted) return;
                               if (!switched) {
-                                ScaffoldMessenger.of(context).showSnackBar(
+                                messenger.showSnackBar(
                                   const SnackBar(
                                     content: Text('切换摄像头失败，已恢复当前摄像头'),
                                   ),

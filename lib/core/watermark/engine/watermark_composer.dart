@@ -230,7 +230,7 @@ class WatermarkComposer {
       picture = null;
       srcImage.dispose();
       srcImage = null;
-      srcCodec?.dispose();
+      srcCodec.dispose();
       srcCodec = null;
       logoImage?.dispose();
       logoImage = null;
