@@ -94,6 +94,8 @@ class PhotoCapturePipeline {
     double? targetAspectRatio,
     int desiredLandscapeQuarterTurns = 0,
     String weather = '',
+    int maxLongSide = 2400,
+    int jpegQuality = 92,
   }) async {
     final photoId = _uuid.v4();
     final shootTime = overrideShootTime ?? DateTime.now();
@@ -132,6 +134,8 @@ class PhotoCapturePipeline {
       outputImagePath: watermarkedPath,
       config: templateConfig,
       renderContext: renderContext,
+      maxLongSide: maxLongSide,
+      jpegQuality: jpegQuality,
       targetAspectRatio: targetAspectRatio,
       desiredLandscapeQuarterTurns: desiredLandscapeQuarterTurns,
     );

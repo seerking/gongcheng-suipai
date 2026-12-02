@@ -50,6 +50,7 @@ class WatermarkComposer {
     required String outputImagePath,
     required WatermarkTemplateConfig config,
     required WatermarkRenderContext renderContext,
+    int maxLongSide = maxLongSidePx,
     int jpegQuality = 92,
     double? targetAspectRatio,
     int desiredLandscapeQuarterTurns = 0,
@@ -64,6 +65,7 @@ class WatermarkComposer {
       outputImagePath: outputImagePath,
       config: config,
       renderContext: renderContext,
+      maxLongSide: maxLongSide,
       jpegQuality: jpegQuality,
       targetAspectRatio: targetAspectRatio,
       desiredLandscapeQuarterTurns: desiredLandscapeQuarterTurns,
@@ -76,6 +78,7 @@ class WatermarkComposer {
     required String outputImagePath,
     required WatermarkTemplateConfig config,
     required WatermarkRenderContext renderContext,
+    int maxLongSide = maxLongSidePx,
     int jpegQuality = 92,
     double? targetAspectRatio,
     int desiredLandscapeQuarterTurns = 0,
@@ -108,11 +111,11 @@ class WatermarkComposer {
 
       int? targetWidth;
       int? targetHeight;
-      if (math.max(rawW, rawH) > maxLongSidePx) {
+      if (math.max(rawW, rawH) > maxLongSide) {
         if (rawW >= rawH) {
-          targetWidth = maxLongSidePx;
+          targetWidth = maxLongSide;
         } else {
-          targetHeight = maxLongSidePx;
+          targetHeight = maxLongSide;
         }
       }
 
@@ -191,8 +194,8 @@ class WatermarkComposer {
         }
       }
 
-      final width = outW.round().clamp(1, maxLongSidePx);
-      final height = outH.round().clamp(1, maxLongSidePx);
+      final width = outW.round().clamp(1, maxLongSide);
+      final height = outH.round().clamp(1, maxLongSide);
       final canvasSize = ui.Size(width.toDouble(), height.toDouble());
 
       // 5. 使用 PictureRecorder + Canvas 绘制原图（含方向与 4:3 裁切）及同一份 WatermarkCanvasDrawer。

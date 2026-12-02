@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.OrientationEventListener
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -41,6 +42,7 @@ class MainActivity : FlutterActivity() {
         private const val GEOCODER_CHANNEL = "com.seerking.gongcheng_suipai/geocoder"
         private const val GALLERY_CHANNEL = "com.seerking.gongcheng_suipai/gallery"
         private const val CONFIG_TRANSFER_CHANNEL = "com.seerking.gongcheng_suipai/config_transfer"
+        private const val VOLUME_SHUTTER_CHANNEL = "com.seerking.gongcheng_suipai/volume_shutter"
         private const val REQ_PICK_CONFIG_FILE = 4091
         private const val MAX_CONFIG_FILE_BYTES = 5 * 1024 * 1024
     }
@@ -48,10 +50,37 @@ class MainActivity : FlutterActivity() {
     private val ioExecutor = Executors.newCachedThreadPool()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var orientationListener: OrientationEventListener? = null
+    private var volumeShutterSink: EventChannel.EventSink? = null
     private var pendingPickConfigResult: MethodChannel.Result? = null
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val sink = volumeShutterSink
+        if (sink != null &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+        ) {
+            if (event?.repeatCount == 0) {
+                sink.success(keyCode)
+            }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            VOLUME_SHUTTER_CHANNEL
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                volumeShutterSink = events
+            }
+
+            override fun onCancel(arguments: Any?) {
+                volumeShutterSink = null
+            }
+        })
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,

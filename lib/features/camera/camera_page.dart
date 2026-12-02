@@ -91,9 +91,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
   Timer? _focusRingTimer;
   double _baseZoomOnScaleStart = 1.0;
 
-  // 音量键拍照焦点与水印角落临时覆盖
-  final FocusNode _keyboardFocusNode = FocusNode();
-  WatermarkAnchor? _overrideAnchor;
+  // 物理音量键拍照监听
+  StreamSubscription<dynamic>? _volumeShutterSub;
 
   @override
   void initState() {
@@ -102,6 +101,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
     _initCamera();
     _startClock();
     _listenDeviceOrientation();
+    _listenVolumeShutter();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _refreshLocation(requestPermission: true);
     });
@@ -111,14 +111,30 @@ class _CameraPageState extends ConsumerState<CameraPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _orientationSub?.cancel();
+    _volumeShutterSub?.cancel();
     _clockTimer?.cancel();
     _focusRingTimer?.cancel();
     _shutterFlashTimer?.cancel();
     _partController.dispose();
     _remarkController.dispose();
-    _keyboardFocusNode.dispose();
     _cameraManager.dispose();
     super.dispose();
+  }
+
+  void _listenVolumeShutter() {
+    if (!Platform.isAndroid) return;
+    _volumeShutterSub =
+        const EventChannel('com.seerking.gongcheng_suipai/volume_shutter')
+            .receiveBroadcastStream()
+            .listen((_) {
+      if (!mounted) return;
+      final settings = ref.read(appSettingsProvider);
+      if (!settings.volumeKeyShutter) return;
+      final templates =
+          ref.read(_allTemplatesStreamProvider).asData?.value ??
+              const <Template>[];
+      _onCapturePressed(templates);
+    });
   }
 
   void _listenDeviceOrientation() {
@@ -594,6 +610,9 @@ class _CameraPageState extends ConsumerState<CameraPage>
           targetAspectRatio: forceFourByThreeSnapshot ? (4.0 / 3.0) : null,
           desiredLandscapeQuarterTurns: desiredDeviceTurns,
           weather: weatherSnapshot,
+          maxLongSide:
+              settings.photoQualityPreset == 'standard' ? 1920 : 3000,
+          jpegQuality: settings.photoQualityPreset == 'standard' ? 85 : 92,
         );
       } catch (e) {
         if (mounted) {
@@ -801,18 +820,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
     final previewWatermarkQuarterTurns =
         uiIsLandscape ? 0 : _deviceQuarterTurns;
 
-    return KeyboardListener(
-      focusNode: _keyboardFocusNode,
-      autofocus: true,
-      onKeyEvent: (event) {
-        if (event is KeyDownEvent &&
-            settings.volumeKeyShutter &&
-            (event.logicalKey == LogicalKeyboardKey.audioVolumeUp ||
-                event.logicalKey == LogicalKeyboardKey.audioVolumeDown)) {
-          _onCapturePressed(templates);
-        }
-      },
-      child: Scaffold(
+    return Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(
         child: Column(
@@ -1159,7 +1167,6 @@ class _CameraPageState extends ConsumerState<CameraPage>
           ],
         ),
       ),
-      ),
     );
   }
 
@@ -1173,89 +1180,6 @@ class _CameraPageState extends ConsumerState<CameraPage>
     final nextNum = int.parse(numStr) + 1;
     final padded = nextNum.toString().padLeft(numStr.length, '0');
     return '$prefix$padded';
-  }
-
-  void _cycleWatermarkAnchor(WatermarkTemplateConfig config) {
-    const order = <WatermarkAnchor>[
-      WatermarkAnchor.bottomLeft,
-      WatermarkAnchor.bottomRight,
-      WatermarkAnchor.topRight,
-      WatermarkAnchor.topLeft,
-    ];
-    final current = _overrideAnchor ?? config.portraitLayout.anchor;
-    final idx = order.indexOf(current);
-    final next = order[(idx + 1) % order.length];
-    setState(() {
-      _overrideAnchor = next;
-    });
-  }
-
-  Future<void> _showWatermarkQuickMenu(
-    BuildContext context,
-    WatermarkTemplateConfig config,
-  ) async {
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (sheetCtx) {
-        return Padding(
-          padding: EdgeInsets.only(
-            left: 16,
-            right: 16,
-            top: 16,
-            bottom: MediaQuery.of(sheetCtx).viewInsets.bottom + 16,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    '快捷编辑水印',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                  ),
-                  TextButton.icon(
-                    onPressed: () {
-                      _cycleWatermarkAnchor(config);
-                      Navigator.of(sheetCtx).pop();
-                    },
-                    icon: const Icon(Icons.crop_free),
-                    label: const Text('切换角落位置'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _partController,
-                decoration: const InputDecoration(
-                  labelText: '施工部位',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                onChanged: (_) => setState(() {}),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _remarkController,
-                decoration: const InputDecoration(
-                  labelText: '备注说明',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                onChanged: (_) => setState(() {}),
-              ),
-              const SizedBox(height: 12),
-              FilledButton(
-                onPressed: () => Navigator.of(sheetCtx).pop(),
-                child: const Text('完成'),
-              ),
-            ],
-          ),
-        );
-      },
-    );
   }
 
   Widget _buildCameraViewfinder({
@@ -1336,26 +1260,13 @@ class _CameraPageState extends ConsumerState<CameraPage>
                   ),
                 ),
 
-              // 实时水印层：随手机物理横握方向自动旋转并切换横屏布局，点击可快捷编辑或切换角落
+              // 实时水印层：随手机物理横握方向自动旋转并切换横屏布局
               if (activeConfig != null)
-                GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onTap: () => _showWatermarkQuickMenu(context, activeConfig),
+                IgnorePointer(
                   child: RotatedBox(
                     quarterTurns: watermarkQuarterTurns,
                     child: WatermarkPreviewWidget(
-                      config: _overrideAnchor == null
-                          ? activeConfig
-                          : activeConfig.copyWith(
-                              portraitLayout:
-                                  activeConfig.portraitLayout.copyWith(
-                                anchor: _overrideAnchor,
-                              ),
-                              landscapeLayout:
-                                  activeConfig.landscapeLayout.copyWith(
-                                anchor: _overrideAnchor,
-                              ),
-                            ),
+                      config: activeConfig,
                       renderContext: previewContext,
                     ),
                   ),
