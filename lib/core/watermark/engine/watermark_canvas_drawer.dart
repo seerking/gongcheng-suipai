@@ -141,7 +141,7 @@ class WatermarkCanvasDrawer {
           field.fieldKey == 'supervisor_unit';
       final isHighlight = enableUnitBand && isUnitField;
 
-      final labelBaseColor = isHighlight ? style.textColor : style.accentColor;
+      final labelBaseColor = isHighlight ? style.textColor : style.bodyTextColor;
       final valueBaseColor = isHighlight ? style.textColor : style.bodyTextColor;
       final labelPrefix =
           field.label.trim().isEmpty ? '' : '${field.label.trim()}：';
@@ -414,6 +414,7 @@ class WatermarkCanvasDrawer {
     final builder = ui.ParagraphBuilder(
       ui.ParagraphStyle(
         textAlign: textAlign,
+        fontFamily: 'NotoSansSC',
         fontSize: fontSize,
         fontWeight: fontWeight,
         height: lineHeight,
@@ -421,6 +422,7 @@ class WatermarkCanvasDrawer {
     )..pushStyle(
         ui.TextStyle(
           color: color,
+          fontFamily: 'NotoSansSC',
           fontSize: fontSize,
           fontWeight: fontWeight,
           height: lineHeight,
@@ -448,6 +450,7 @@ class WatermarkCanvasDrawer {
     final builder = ui.ParagraphBuilder(
       ui.ParagraphStyle(
         textAlign: ui.TextAlign.left,
+        fontFamily: 'NotoSansSC',
         fontSize: fontSize,
         fontWeight: fontWeight,
         height: lineHeight,
@@ -458,6 +461,7 @@ class WatermarkCanvasDrawer {
       builder.pushStyle(
         ui.TextStyle(
           color: labelColor,
+          fontFamily: 'NotoSansSC',
           fontSize: fontSize,
           fontWeight: ui.FontWeight.w600,
           height: lineHeight,
@@ -471,6 +475,7 @@ class WatermarkCanvasDrawer {
     builder.pushStyle(
       ui.TextStyle(
         color: valueColor,
+        fontFamily: 'NotoSansSC',
         fontSize: fontSize,
         fontWeight: fontWeight,
         height: lineHeight,
