@@ -403,6 +403,88 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ),
           const SizedBox(height: 12),
 
+          // 1.5 拍摄与效率设置
+          Builder(
+            builder: (context) {
+              final settings = ref.watch(appSettingsProvider);
+              final notifier = ref.read(appSettingsProvider.notifier);
+              return Card(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(16, 14, 16, 4),
+                      child: Text(
+                        '拍摄与效率设置',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.high_quality_outlined),
+                      title: const Text('成片画质与分辨率'),
+                      subtitle: Text(
+                        settings.photoQualityPreset == 'standard'
+                            ? '标准（1920px · 快拍省空间）'
+                            : '高清（3000px · 工程存档）',
+                      ),
+                      trailing: SegmentedButton<String>(
+                        segments: const [
+                          ButtonSegment(value: 'standard', label: Text('标准')),
+                          ButtonSegment(value: 'high', label: Text('高清')),
+                        ],
+                        selected: {settings.photoQualityPreset},
+                        onSelectionChanged: (selection) {
+                          notifier.updateSettings(
+                            settings.copyWith(
+                              photoQualityPreset: selection.first,
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    SwitchListTile(
+                      secondary: const Icon(Icons.volume_up_outlined),
+                      title: const Text('音量键拍照'),
+                      subtitle: const Text('支持使用手机物理音量键充当快门'),
+                      value: settings.volumeKeyShutter,
+                      onChanged: (v) {
+                        notifier.updateSettings(
+                          settings.copyWith(volumeKeyShutter: v),
+                        );
+                      },
+                    ),
+                    SwitchListTile(
+                      secondary: const Icon(Icons.exposure_plus_1_outlined),
+                      title: const Text('自动递增编号'),
+                      subtitle: const Text('每次拍照后，部位/备注末尾数字自动 +1（如 K1+001 → K1+002）'),
+                      value: settings.autoIncrementCode,
+                      onChanged: (v) {
+                        notifier.updateSettings(
+                          settings.copyWith(autoIncrementCode: v),
+                        );
+                      },
+                    ),
+                    SwitchListTile(
+                      secondary: const Icon(Icons.verified_user_outlined),
+                      title: const Text('防篡改时间校验'),
+                      subtitle: const Text('强制使用真实系统时间，禁止手动修改拍摄时间'),
+                      value: settings.enforceRealTime,
+                      onChanged: (v) {
+                        notifier.updateSettings(
+                          settings.copyWith(enforceRealTime: v),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 12),
+
           // 2. 应用版本与在线升级
           Card(
             child: ListTile(

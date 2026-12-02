@@ -11,8 +11,10 @@ Future<void> main() async {
   final container = ProviderContainer();
   // 预先初始化私有目录与本地配置；数据库在首次访问时打开，
   // 其 beforeOpen 会幂等补种 4 套预置模板，无需在启动阶段重复 seed。
-  await container.read(appStorageServiceProvider).ensureInitialized();
-  await container.read(appSettingsProvider.notifier).loadFromDisk();
+  await Future.wait([
+    container.read(appStorageServiceProvider).ensureInitialized(),
+    container.read(appSettingsProvider.notifier).loadFromDisk(),
+  ]);
 
   runApp(
     UncontrolledProviderScope(

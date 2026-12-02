@@ -139,46 +139,46 @@ class PhotoCapturePipeline {
     final orientation =
         composeResult.width > composeResult.height ? 'landscape' : 'portrait';
 
-    // 4. 写入 Photos 表并更新 QuickParts 使用频次。
-    await photosDao.insertPhoto(
-      PhotosCompanion.insert(
-        id: photoId,
-        projectId: project.id,
-        partName: Value(partName.trim()),
-        remark: Value(remark.trim()),
-        shootTime: shootTime,
-        wgs84Lat: Value(location.wgs84Lat),
-        wgs84Lng: Value(location.wgs84Lng),
-        addressText: Value(location.addressText),
-        locationSource: Value(location.locationSource),
-        orientation: Value(orientation),
-        originalPath: originalPath,
-        watermarkedPath: Value(watermarkedPath),
-        templateId: template.id,
-        metadataJson: renderContext.toSnapshotJson(),
-        isImported: Value(isImported),
-      ),
-    );
-
-    if (partName.trim().isNotEmpty) {
-      // 使用频次仅用于快捷词排序，属于非关键统计；失败不应让已入库的照片被判定为拍摄失败。
-      try {
-        await quickPartsDao.recordUsage(
-          id: _uuid.v4(),
-          projectId: project.id,
-          partName: partName.trim(),
-        );
-      } catch (_) {}
-    }
-
-    // 5. 自动同步一份成品图至系统相册专属工程目录（红线 6 双保险）。
+    // 4. 并行执行：写入 Photos 表、更新 QuickParts 使用频次、同步成品图至系统相册。
     var synced = false;
-    if (syncToGallery) {
-      synced = await galleryExportService.syncWatermarkedPhotoToAlbum(
-        watermarkedFilePath: watermarkedPath,
-        projectName: project.name,
-      );
-    }
+    await Future.wait([
+      photosDao.insertPhoto(
+        PhotosCompanion.insert(
+          id: photoId,
+          projectId: project.id,
+          partName: Value(partName.trim()),
+          remark: Value(remark.trim()),
+          shootTime: shootTime,
+          wgs84Lat: Value(location.wgs84Lat),
+          wgs84Lng: Value(location.wgs84Lng),
+          addressText: Value(location.addressText),
+          locationSource: Value(location.locationSource),
+          orientation: Value(orientation),
+          originalPath: originalPath,
+          watermarkedPath: Value(watermarkedPath),
+          templateId: template.id,
+          metadataJson: renderContext.toSnapshotJson(),
+          isImported: Value(isImported),
+        ),
+      ),
+      if (partName.trim().isNotEmpty)
+        quickPartsDao
+            .recordUsage(
+              id: _uuid.v4(),
+              projectId: project.id,
+              partName: partName.trim(),
+            )
+            .catchError((_) {}),
+      if (syncToGallery)
+        galleryExportService
+            .syncWatermarkedPhotoToAlbum(
+              watermarkedFilePath: watermarkedPath,
+              projectName: project.name,
+            )
+            .then((value) {
+          synced = value;
+        }),
+    ]);
 
     // 清理相机临时缓存文件（相册导入文件不删除）。
     if (!isImported && sourceFilePath != originalPath) {

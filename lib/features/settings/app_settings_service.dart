@@ -18,6 +18,10 @@ class AppSettingsModel {
     this.useCustomCoordinates = false,
     this.customLat,
     this.customLng,
+    this.photoQualityPreset = 'high',
+    this.autoIncrementCode = false,
+    this.enforceRealTime = false,
+    this.volumeKeyShutter = true,
   });
 
   factory AppSettingsModel.fromJson(Map<String, dynamic> json) {
@@ -32,6 +36,7 @@ class AppSettingsModel {
             ? rawLng
             : null;
 
+    final quality = json['photoQualityPreset'] as String?;
     return AppSettingsModel(
       autoSyncToGallery: json['autoSyncToGallery'] as bool? ?? true,
       showWeather: json['showWeather'] as bool? ?? true,
@@ -43,6 +48,10 @@ class AppSettingsModel {
       useCustomCoordinates: json['useCustomCoordinates'] as bool? ?? false,
       customLat: validLat,
       customLng: validLng,
+      photoQualityPreset: quality == 'standard' ? 'standard' : 'high',
+      autoIncrementCode: json['autoIncrementCode'] as bool? ?? false,
+      enforceRealTime: json['enforceRealTime'] as bool? ?? false,
+      volumeKeyShutter: json['volumeKeyShutter'] as bool? ?? true,
     );
   }
 
@@ -54,6 +63,10 @@ class AppSettingsModel {
   final bool useCustomCoordinates;
   final double? customLat;
   final double? customLng;
+  final String photoQualityPreset;
+  final bool autoIncrementCode;
+  final bool enforceRealTime;
+  final bool volumeKeyShutter;
 
   AppSettingsModel copyWith({
     bool? autoSyncToGallery,
@@ -65,6 +78,10 @@ class AppSettingsModel {
     double? customLat,
     double? customLng,
     bool clearCustomCoords = false,
+    String? photoQualityPreset,
+    bool? autoIncrementCode,
+    bool? enforceRealTime,
+    bool? volumeKeyShutter,
   }) {
     return AppSettingsModel(
       autoSyncToGallery: autoSyncToGallery ?? this.autoSyncToGallery,
@@ -75,6 +92,10 @@ class AppSettingsModel {
       useCustomCoordinates: useCustomCoordinates ?? this.useCustomCoordinates,
       customLat: clearCustomCoords ? null : (customLat ?? this.customLat),
       customLng: clearCustomCoords ? null : (customLng ?? this.customLng),
+      photoQualityPreset: photoQualityPreset ?? this.photoQualityPreset,
+      autoIncrementCode: autoIncrementCode ?? this.autoIncrementCode,
+      enforceRealTime: enforceRealTime ?? this.enforceRealTime,
+      volumeKeyShutter: volumeKeyShutter ?? this.volumeKeyShutter,
     );
   }
 
@@ -87,6 +108,10 @@ class AppSettingsModel {
         'useCustomCoordinates': useCustomCoordinates,
         'customLat': customLat,
         'customLng': customLng,
+        'photoQualityPreset': photoQualityPreset,
+        'autoIncrementCode': autoIncrementCode,
+        'enforceRealTime': enforceRealTime,
+        'volumeKeyShutter': volumeKeyShutter,
       };
 }
 

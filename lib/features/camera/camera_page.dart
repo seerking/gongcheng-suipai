@@ -91,6 +91,10 @@ class _CameraPageState extends ConsumerState<CameraPage>
   Timer? _focusRingTimer;
   double _baseZoomOnScaleStart = 1.0;
 
+  // 音量键拍照焦点与水印角落临时覆盖
+  final FocusNode _keyboardFocusNode = FocusNode();
+  WatermarkAnchor? _overrideAnchor;
+
   @override
   void initState() {
     super.initState();
@@ -112,6 +116,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
     _shutterFlashTimer?.cancel();
     _partController.dispose();
     _remarkController.dispose();
+    _keyboardFocusNode.dispose();
     _cameraManager.dispose();
     super.dispose();
   }
@@ -555,10 +560,23 @@ class _CameraPageState extends ConsumerState<CameraPage>
 
     final sourcePath = captured.path;
     final weatherSnapshot = settings.showWeather ? settings.weatherText : '';
+    final effectiveShootTime =
+        settings.enforceRealTime ? DateTime.now() : shootTimeSnapshot;
 
     if (mounted) {
       setState(() {
         _pendingSaveCount += 1;
+        if (settings.autoIncrementCode) {
+          final nextPart = _incrementTrailingNumber(_partController.text);
+          if (nextPart != null) {
+            _partController.text = nextPart;
+          } else {
+            final nextRemark = _incrementTrailingNumber(_remarkController.text);
+            if (nextRemark != null) {
+              _remarkController.text = nextRemark;
+            }
+          }
+        }
       });
     }
 
@@ -571,7 +589,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
           partName: partSnapshot,
           remark: remarkSnapshot,
           location: finalLoc,
-          overrideShootTime: shootTimeSnapshot,
+          overrideShootTime: effectiveShootTime,
           syncToGallery: settings.autoSyncToGallery,
           targetAspectRatio: forceFourByThreeSnapshot ? (4.0 / 3.0) : null,
           desiredLandscapeQuarterTurns: desiredDeviceTurns,
@@ -783,7 +801,18 @@ class _CameraPageState extends ConsumerState<CameraPage>
     final previewWatermarkQuarterTurns =
         uiIsLandscape ? 0 : _deviceQuarterTurns;
 
-    return Scaffold(
+    return KeyboardListener(
+      focusNode: _keyboardFocusNode,
+      autofocus: true,
+      onKeyEvent: (event) {
+        if (event is KeyDownEvent &&
+            settings.volumeKeyShutter &&
+            (event.logicalKey == LogicalKeyboardKey.audioVolumeUp ||
+                event.logicalKey == LogicalKeyboardKey.audioVolumeDown)) {
+          _onCapturePressed(templates);
+        }
+      },
+      child: Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(
         child: Column(
@@ -1130,6 +1159,102 @@ class _CameraPageState extends ConsumerState<CameraPage>
           ],
         ),
       ),
+      ),
+    );
+  }
+
+  String? _incrementTrailingNumber(String input) {
+    final trimmed = input.trim();
+    if (trimmed.isEmpty) return null;
+    final match = RegExp(r'^(.*?)(\d+)$').firstMatch(trimmed);
+    if (match == null) return null;
+    final prefix = match.group(1)!;
+    final numStr = match.group(2)!;
+    final nextNum = int.parse(numStr) + 1;
+    final padded = nextNum.toString().padLeft(numStr.length, '0');
+    return '$prefix$padded';
+  }
+
+  void _cycleWatermarkAnchor(WatermarkTemplateConfig config) {
+    const order = <WatermarkAnchor>[
+      WatermarkAnchor.bottomLeft,
+      WatermarkAnchor.bottomRight,
+      WatermarkAnchor.topRight,
+      WatermarkAnchor.topLeft,
+    ];
+    final current = _overrideAnchor ?? config.portraitLayout.anchor;
+    final idx = order.indexOf(current);
+    final next = order[(idx + 1) % order.length];
+    setState(() {
+      _overrideAnchor = next;
+    });
+  }
+
+  Future<void> _showWatermarkQuickMenu(
+    BuildContext context,
+    WatermarkTemplateConfig config,
+  ) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetCtx) {
+        return Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 16,
+            bottom: MediaQuery.of(sheetCtx).viewInsets.bottom + 16,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    '快捷编辑水印',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                  TextButton.icon(
+                    onPressed: () {
+                      _cycleWatermarkAnchor(config);
+                      Navigator.of(sheetCtx).pop();
+                    },
+                    icon: const Icon(Icons.crop_free),
+                    label: const Text('切换角落位置'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _partController,
+                decoration: const InputDecoration(
+                  labelText: '施工部位',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _remarkController,
+                decoration: const InputDecoration(
+                  labelText: '备注说明',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: () => Navigator.of(sheetCtx).pop(),
+                child: const Text('完成'),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -1211,13 +1336,26 @@ class _CameraPageState extends ConsumerState<CameraPage>
                   ),
                 ),
 
-              // 实时水印层：随手机物理横握方向自动旋转并切换横屏布局
+              // 实时水印层：随手机物理横握方向自动旋转并切换横屏布局，点击可快捷编辑或切换角落
               if (activeConfig != null)
-                IgnorePointer(
+                GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: () => _showWatermarkQuickMenu(context, activeConfig),
                   child: RotatedBox(
                     quarterTurns: watermarkQuarterTurns,
                     child: WatermarkPreviewWidget(
-                      config: activeConfig,
+                      config: _overrideAnchor == null
+                          ? activeConfig
+                          : activeConfig.copyWith(
+                              portraitLayout:
+                                  activeConfig.portraitLayout.copyWith(
+                                anchor: _overrideAnchor,
+                              ),
+                              landscapeLayout:
+                                  activeConfig.landscapeLayout.copyWith(
+                                anchor: _overrideAnchor,
+                              ),
+                            ),
                       renderContext: previewContext,
                     ),
                   ),
