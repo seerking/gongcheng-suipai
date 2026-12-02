@@ -587,8 +587,8 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
         ),
         Text('最大宽度占比：${(layout.maxWidth * 100).round()}%'),
         Slider(
-          value: layout.maxWidth.clamp(0.35, 0.96),
-          min: 0.35,
+          value: layout.maxWidth.clamp(0.30, 0.96),
+          min: 0.30,
           max: 0.96,
           onChanged: (v) => _updateLiveConfigWithoutHistory(
             _replaceActiveLayout(_workingConfig, layout.copyWith(maxWidth: v)),
