@@ -654,16 +654,16 @@ class _CameraPageState extends ConsumerState<CameraPage>
     final partCtrl = TextEditingController(text: _partController.text);
     final remarkCtrl = TextEditingController(text: _remarkController.text);
 
-    final confirmed = await showDialog<bool>(
+    final action = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('相册补打水印（已选 ${picked.length} 张）'),
+        title: Text('已选 ${picked.length} 张照片'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const Text('将自动解析原图 EXIF 拍摄时间与经纬度，无 EXIF 时自动降级使用当前时间/项目预设地址。'),
+              const Text('可直接转发到微信，或先补打水印后再转发（自动解析原图 EXIF 拍摄时间与经纬度）。'),
               const SizedBox(height: 12),
               TextField(
                 controller: partCtrl,
@@ -687,11 +687,16 @@ class _CameraPageState extends ConsumerState<CameraPage>
         ),
         actions: <Widget>[
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
+            onPressed: () => Navigator.of(ctx).pop('cancel'),
             child: const Text('取消'),
           ),
+          OutlinedButton.icon(
+            onPressed: () => Navigator.of(ctx).pop('share'),
+            icon: const Icon(Icons.share, size: 16),
+            label: Text('直接转发 (${picked.length})'),
+          ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
+            onPressed: () => Navigator.of(ctx).pop('stamp'),
             child: const Text('开始补打'),
           ),
         ],
@@ -703,7 +708,24 @@ class _CameraPageState extends ConsumerState<CameraPage>
     partCtrl.dispose();
     remarkCtrl.dispose();
 
-    if (confirmed != true || !mounted) return;
+    if (action == 'share') {
+      try {
+        await SharePlus.instance.share(
+          ShareParams(files: picked),
+        );
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('调起系统分享失败：$e')),
+          );
+        }
+      }
+      return;
+    }
+
+    if (action != 'stamp' || !mounted) return;
+
+    if (!mounted) return;
 
     setState(() {
       _importing = true;
