@@ -9,8 +9,10 @@ import '../../core/location/geocoding_service.dart';
 import '../../core/location/location_service.dart';
 import '../../core/location/weather_service.dart';
 import '../../core/storage/app_storage_service.dart';
+import '../../core/watermark/models/watermark_models.dart';
 import '../settings/app_settings_service.dart';
 import '../template/template_editor_page.dart';
+import '../template/template_service.dart';
 import 'project_service.dart';
 import 'quick_parts_page.dart';
 
@@ -74,6 +76,8 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
   bool _saving = false;
   bool _fetchingGps = false;
   String _initialSnapshot = '';
+  Template? _activeTemplate;
+  final Map<String, bool> _fieldVisible = <String, bool>{};
 
   @override
   void initState() {
@@ -101,12 +105,14 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
   }
 
   String _currentSnapshot() {
+    final visKeys = _fieldVisible.keys.toList()..sort();
+    final visStr = visKeys.map((k) => '$k:${_fieldVisible[k]}').join(',');
     return '${_nameController.text}|${_addressController.text}|'
         '${_latController.text}|${_lngController.text}|'
         '${_clientController.text}|${_contractorController.text}|'
         '${_supervisorController.text}|${_managerController.text}|'
         '$_logoPath|$_clearLogo|$_showWeather|${_addressDetailLevel.name}|'
-        '$_showCoordinates|$_useCustomCoords';
+        '$_showCoordinates|$_useCustomCoords|$visStr';
   }
 
   bool get _isDirty => _loaded && _currentSnapshot() != _initialSnapshot;
@@ -135,10 +141,22 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       }
     }
 
+    final templatesDao = ref.read(templatesDaoProvider);
+    final activeTpl = await templatesDao.getDefaultTemplate() ??
+        (await templatesDao.getAllTemplates()).firstOrNull;
+
     final settings = ref.read(appSettingsProvider);
     if (!mounted) return;
     setState(() {
       _activeProject = current;
+      _activeTemplate = activeTpl;
+      _fieldVisible.clear();
+      if (activeTpl != null) {
+        final cfg = WatermarkTemplateConfig.fromJsonString(activeTpl.configJson);
+        for (final f in cfg.fields) {
+          _fieldVisible[f.fieldKey] = f.visible;
+        }
+      }
       _nameController.text = current?.name ?? '';
       _addressController.text = current?.address ?? '';
       _clientController.text = current?.clientUnit ?? '';
@@ -336,6 +354,27 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
             ),
           );
 
+      if (_activeTemplate != null && _fieldVisible.isNotEmpty) {
+        final cfg = WatermarkTemplateConfig.fromJsonString(
+          _activeTemplate!.configJson,
+        );
+        final updatedFields = cfg.fields
+            .map(
+              (f) => _fieldVisible.containsKey(f.fieldKey)
+                  ? f.copyWith(visible: _fieldVisible[f.fieldKey])
+                  : f,
+            )
+            .toList();
+
+        final updatedCfg = cfg.copyWith(fields: updatedFields);
+        await ref
+            .read(templateServiceProvider)
+            .saveConfig(_activeTemplate!, updatedCfg);
+        _activeTemplate = await ref
+            .read(templatesDaoProvider)
+            .getTemplateById(_activeTemplate!.id);
+      }
+
       if (!mounted) return;
       setState(() {
         _logoPath = _activeProject?.logoPath;
@@ -406,6 +445,37 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       setState(() => _initialSnapshot = _currentSnapshot());
       Navigator.of(context).pop();
     }
+  }
+
+  Widget _buildFieldInput({
+    required TextEditingController controller,
+    required String fieldKey,
+    required String labelText,
+    String? hintText,
+  }) {
+    final isVisible = _fieldVisible[fieldKey] ?? true;
+    return TextField(
+      controller: controller,
+      decoration: InputDecoration(
+        labelText: labelText,
+        hintText: hintText,
+        border: const OutlineInputBorder(),
+        isDense: true,
+        suffixIcon: IconButton(
+          tooltip: isVisible ? '当前在水印中显示，点击隐藏' : '当前已隐藏，点击恢复显示',
+          icon: Icon(
+            isVisible ? Icons.visibility : Icons.visibility_off,
+            size: 20,
+            color: isVisible ? null : Colors.grey,
+          ),
+          onPressed: () {
+            setState(() {
+              _fieldVisible[fieldKey] = !isVisible;
+            });
+          },
+        ),
+      ),
+    );
   }
 
   @override
@@ -728,60 +798,49 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
                     '水印文字内容',
                     style: Theme.of(context).textTheme.titleSmall,
                   ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '未填写的字段拍照时自动隐藏；点击右侧眼睛图标可手动控制显隐',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Colors.grey.shade600,
+                        ),
+                  ),
                   const SizedBox(height: 10),
-                  TextField(
+                  _buildFieldInput(
                     controller: _nameController,
-                    decoration: const InputDecoration(
-                      labelText: '工程名称',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
+                    fieldKey: WatermarkFieldKey.projectName,
+                    labelText: '工程名称',
                   ),
                   const SizedBox(height: 10),
-                  TextField(
+                  _buildFieldInput(
                     controller: _addressController,
-                    decoration: const InputDecoration(
-                      labelText: '拍摄地点（预设地址）',
-                      hintText: '离线或室内无 GPS 信号时自动降级使用',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
+                    fieldKey: WatermarkFieldKey.address,
+                    labelText: '拍摄地点（预设地址）',
+                    hintText: '离线或室内无 GPS 信号时自动降级使用',
                   ),
                   const SizedBox(height: 10),
-                  TextField(
+                  _buildFieldInput(
                     controller: _clientController,
-                    decoration: const InputDecoration(
-                      labelText: '建设单位',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
+                    fieldKey: WatermarkFieldKey.clientUnit,
+                    labelText: '建设单位',
                   ),
                   const SizedBox(height: 10),
-                  TextField(
+                  _buildFieldInput(
                     controller: _contractorController,
-                    decoration: const InputDecoration(
-                      labelText: '施工单位',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
+                    fieldKey: WatermarkFieldKey.contractorUnit,
+                    labelText: '施工单位',
                   ),
                   const SizedBox(height: 10),
-                  TextField(
+                  _buildFieldInput(
                     controller: _supervisorController,
-                    decoration: const InputDecoration(
-                      labelText: '监理单位',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
+                    fieldKey: WatermarkFieldKey.supervisorUnit,
+                    labelText: '监理单位',
                   ),
                   const SizedBox(height: 10),
-                  TextField(
+                  _buildFieldInput(
                     controller: _managerController,
-                    decoration: const InputDecoration(
-                      labelText: '现场负责人',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
+                    fieldKey: WatermarkFieldKey.manager,
+                    labelText: '现场负责人',
                   ),
                   const SizedBox(height: 12),
                   OutlinedButton.icon(
