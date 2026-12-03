@@ -64,6 +64,11 @@ class ProjectsDao extends DatabaseAccessor<AppDatabase>
       throw ArgumentError('updateProject requires an id.');
     }
     return transaction(() async {
+      final existing = await (select(projects)
+            ..where((t) => t.id.equals(entry.id.value)))
+          .getSingleOrNull();
+      if (existing == null) return false;
+
       final shouldBeCurrent =
           entry.isCurrent.present && entry.isCurrent.value;
       if (shouldBeCurrent) {
@@ -81,6 +86,11 @@ class ProjectsDao extends DatabaseAccessor<AppDatabase>
   /// 切换当前默认生效项目（事务内保证同一时刻至多只有一个 isCurrent = true）。
   Future<void> setCurrentProject(String projectId) async {
     await transaction(() async {
+      final existing = await (select(projects)
+            ..where((t) => t.id.equals(projectId)))
+          .getSingleOrNull();
+      if (existing == null) return;
+
       await update(projects).write(
         const ProjectsCompanion(isCurrent: Value(false)),
       );

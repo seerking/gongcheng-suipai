@@ -825,6 +825,54 @@ class _CameraPageState extends ConsumerState<CameraPage>
     }
   }
 
+  Future<void> _showLastPhotoPreview() async {
+    final validPaths = _lastWatermarkedPaths
+        .where((path) => path.isNotEmpty && File(path).existsSync())
+        .toList();
+    if (validPaths.isEmpty || !mounted) return;
+    final latestPath = validPaths.last;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.black,
+        insetPadding: const EdgeInsets.all(12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: ClipRRect(
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+                child: InteractiveViewer(
+                  child: Image.file(File(latestPath), fit: BoxFit.contain),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: const Text('关闭', style: TextStyle(color: Colors.white70)),
+                  ),
+                  FilledButton.icon(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _shareLastPhotos();
+                    },
+                    icon: const Icon(Icons.share, size: 18),
+                    label: const Text('转发分享'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _onPreviewTapUp(TapUpDetails details, BoxConstraints constraints) {
     final local = details.localPosition;
     final normX = local.dx / constraints.maxWidth;
@@ -1104,21 +1152,14 @@ class _CameraPageState extends ConsumerState<CameraPage>
                 fit: StackFit.expand,
                 children: <Widget>[
                   Center(
-                    child: _forceFourByThree
-                        ? AspectRatio(
-                            aspectRatio: viewfinderAspectRatio,
-                            child: _buildCameraViewfinder(
-                              activeConfig: activeConfig,
-                              previewContext: previewContext,
-                              watermarkQuarterTurns:
-                                  previewWatermarkQuarterTurns,
-                            ),
-                          )
-                        : _buildCameraViewfinder(
-                            activeConfig: activeConfig,
-                            previewContext: previewContext,
-                            watermarkQuarterTurns: previewWatermarkQuarterTurns,
-                          ),
+                    child: AspectRatio(
+                      aspectRatio: viewfinderAspectRatio,
+                      child: _buildCameraViewfinder(
+                        activeConfig: activeConfig,
+                        previewContext: previewContext,
+                        watermarkQuarterTurns: previewWatermarkQuarterTurns,
+                      ),
+                    ),
                   ),
 
                   // 悬浮可展开「施工部位 / 备注快捷条」
@@ -1147,44 +1188,72 @@ class _CameraPageState extends ConsumerState<CameraPage>
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: <Widget>[
-                      // 左侧：相册选图胶囊按钮
-                      InkWell(
-                        borderRadius: BorderRadius.circular(28),
-                        onTap: (_capturing || _importing)
-                            ? null
-                            : () => _onImportFromGalleryPressed(templates),
-                        child: Container(
-                          constraints: const BoxConstraints(minWidth: 102),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 20,
-                            vertical: 13,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.05),
-                            borderRadius: BorderRadius.circular(28),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.22),
-                            ),
-                          ),
-                          alignment: Alignment.center,
-                          child: _importing
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Text(
-                                  '相册选图',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w500,
+                      // 左侧：最近成片缩略图（若有）+ 相册选图胶囊按钮
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          if (_lastWatermarkedPaths.isNotEmpty &&
+                              File(_lastWatermarkedPaths.last).existsSync()) ...[
+                            GestureDetector(
+                              onTap: _showLastPhotoPreview,
+                              child: Container(
+                                width: 44,
+                                height: 44,
+                                margin: const EdgeInsets.only(right: 8),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.6),
+                                    width: 1.5,
                                   ),
                                 ),
-                        ),
+                                clipBehavior: Clip.antiAlias,
+                                child: Image.file(
+                                  File(_lastWatermarkedPaths.last),
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                            ),
+                          ],
+                          InkWell(
+                            borderRadius: BorderRadius.circular(28),
+                            onTap: (_capturing || _importing)
+                                ? null
+                                : () => _onImportFromGalleryPressed(templates),
+                            child: Container(
+                              constraints: const BoxConstraints(minWidth: 92),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 13,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.05),
+                                borderRadius: BorderRadius.circular(28),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.22),
+                                ),
+                              ),
+                              alignment: Alignment.center,
+                              child: _importing
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Text(
+                                      '相册选图',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                            ),
+                          ),
+                        ],
                       ),
 
                       // 中央：极速快门按钮

@@ -164,8 +164,8 @@ class LocationService {
             accuracy: position.accuracy,
             addressText: trimmedAddr,
             structuredAddress: structured,
-            // 用定位 fix 自身的时间判定新鲜度，避免把系统缓存的旧坐标当成“刚定位”。
-            timestamp: position.timestamp,
+            // 使用本地时钟记录写入时间，避免设备系统时钟与 GPS fix 时间偏差导致缓存立即失效。
+            timestamp: _clock(),
           );
           return LocationResult(
             wgs84Lat: position.latitude,

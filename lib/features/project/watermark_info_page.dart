@@ -9,6 +9,7 @@ import '../../core/location/geocoding_service.dart';
 import '../../core/location/location_service.dart';
 import '../../core/location/weather_service.dart';
 import '../../core/storage/app_storage_service.dart';
+import '../../core/watermark/engine/watermark_preview_widget.dart';
 import '../../core/watermark/models/watermark_models.dart';
 import '../settings/app_settings_service.dart';
 import '../template/template_editor_page.dart';
@@ -516,6 +517,10 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: <Widget>[
+          _buildProjectSwitcherCard(),
+          const SizedBox(height: 12),
+          _buildLivePreviewCard(),
+          const SizedBox(height: 12),
           // 1. 内置企业 LOGO 快捷选择 + 相册自选
           Card(
             child: Padding(
@@ -603,12 +608,18 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
                                 decoration: BoxDecoration(
                                   borderRadius: BorderRadius.circular(10),
                                   border: Border.all(
-                                    color: (_logoPath ?? '').contains(spec.key)
+                                    color: (_logoPath ?? '')
+                                            .split(RegExp(r'[/\\]'))
+                                            .last
+                                            .contains(spec.key)
                                         ? Theme.of(context).colorScheme.primary
                                         : Theme.of(context)
                                             .colorScheme
                                             .outlineVariant,
-                                    width: (_logoPath ?? '').contains(spec.key)
+                                    width: (_logoPath ?? '')
+                                            .split(RegExp(r'[/\\]'))
+                                            .last
+                                            .contains(spec.key)
                                         ? 2
                                         : 1,
                                   ),
@@ -862,6 +873,205 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
           const SizedBox(height: 24),
         ],
       ),
+      ),
+    );
+  }
+
+  Widget _buildProjectSwitcherCard() {
+    final projectName = _nameController.text.trim().isEmpty
+        ? (_activeProject?.name ?? '默认工程')
+        : _nameController.text.trim();
+    return Card(
+      child: ListTile(
+        leading: const Icon(Icons.folder_special_outlined),
+        title: Text(
+          projectName,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: const Text('当前生效工地项目 · 点击切换或新建'),
+        trailing: const Icon(Icons.swap_horiz),
+        onTap: _showProjectSwitcherSheet,
+      ),
+    );
+  }
+
+  Future<void> _showProjectSwitcherSheet() async {
+    final projects = await ref.read(allProjectsProvider.future);
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: const Text(
+                '切换工地项目',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              trailing: TextButton.icon(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  _createNewProject();
+                },
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('新建项目'),
+              ),
+            ),
+            const Divider(height: 1),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: projects.length,
+                itemBuilder: (_, index) {
+                  final p = projects[index];
+                  final isCurrent = p.id == _activeProject?.id;
+                  return ListTile(
+                    leading: Icon(
+                      isCurrent
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_unchecked,
+                      color: isCurrent
+                          ? Theme.of(context).colorScheme.primary
+                          : null,
+                    ),
+                    title: Text(p.name),
+                    subtitle: p.address.isNotEmpty
+                        ? Text(
+                            p.address,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          )
+                        : null,
+                    onTap: () async {
+                      Navigator.of(ctx).pop();
+                      if (isCurrent) return;
+                      await ref
+                          .read(projectServiceProvider)
+                          .setCurrentProject(p.id);
+                      if (!mounted) return;
+                      await _loadInitialData();
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _createNewProject() async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('新建工地项目'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '工程名称',
+            hintText: '例如：xx高速 K12 标段',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('创建并切换'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.isEmpty || !mounted) return;
+    await ref.read(projectServiceProvider).createProject(
+          name: name,
+          setAsCurrent: true,
+        );
+    if (!mounted) return;
+    await _loadInitialData();
+  }
+
+  Widget _buildLivePreviewCard() {
+    final templatesAsync = ref.watch(allTemplatesProvider);
+    final templates = templatesAsync.asData?.value ?? const <Template>[];
+    final activeTemplate = templates.cast<Template?>().firstWhere(
+          (t) => t?.isDefault == true,
+          orElse: () => templates.isNotEmpty ? templates.first : null,
+        );
+    if (activeTemplate == null) return const SizedBox.shrink();
+
+    final config =
+        WatermarkTemplateConfig.fromJsonString(activeTemplate.configJson);
+    final parsedLat = double.tryParse(_latController.text.trim());
+    final parsedLng = double.tryParse(_lngController.text.trim());
+    final showCoords = _showCoordinates;
+    final ctx = WatermarkRenderContext(
+      projectName: _nameController.text.trim().isEmpty
+          ? '工程名称示例'
+          : _nameController.text.trim(),
+      partName: 'K1+200 路基压实',
+      remark: '实时预览效果',
+      shootTime: DateTime.now(),
+      address: _addressController.text.trim().isEmpty
+          ? '陕西省西安市未央区示例路段'
+          : _addressController.text.trim(),
+      wgs84Lat: showCoords ? (parsedLat ?? 34.341574) : null,
+      wgs84Lng: showCoords ? (parsedLng ?? 108.939770) : null,
+      locationSource: LocationSourceType.liveGps,
+      clientUnit: _clientController.text.trim(),
+      contractorUnit: _contractorController.text.trim(),
+      supervisorUnit: _supervisorController.text.trim(),
+      manager: _managerController.text.trim(),
+      weather: _showWeather ? '晴 24°C' : '',
+      logoPath: _clearLogo ? null : _logoPath,
+    );
+
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Container(
+        height: 180,
+        width: double.infinity,
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF1E293B), Color(0xFF334155)],
+          ),
+        ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            WatermarkPreviewWidget(
+              config: config,
+              renderContext: ctx,
+            ),
+            Positioned(
+              right: 8,
+              top: 8,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Colors.black54,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Text(
+                  '实时预览',
+                  style: TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

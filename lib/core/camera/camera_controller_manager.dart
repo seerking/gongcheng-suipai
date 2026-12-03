@@ -258,7 +258,9 @@ class CameraControllerManager {
 
     try {
       await next.setFlashMode(_flashMode);
-    } catch (_) {}
+    } catch (_) {
+      _flashMode = FlashMode.off;
+    }
 
     _controller = next;
   }
