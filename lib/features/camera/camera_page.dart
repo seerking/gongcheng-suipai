@@ -613,8 +613,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
           desiredLandscapeQuarterTurns: desiredDeviceTurns,
           weather: weatherSnapshot,
           maxLongSide:
-              settings.photoQualityPreset == 'standard' ? 1920 : 3000,
-          jpegQuality: settings.photoQualityPreset == 'standard' ? 85 : 92,
+              settings.photoQualityPreset == 'standard' ? 1440 : 3000,
+          jpegQuality: settings.photoQualityPreset == 'standard' ? 82 : 92,
         );
         if (mounted) {
           setState(() {
@@ -744,6 +744,10 @@ class _CameraPageState extends ConsumerState<CameraPage>
                 remark: remarkText,
                 syncToGallery: settings.autoSyncToGallery,
                 addressDetailLevel: settings.addressDetailLevel,
+                maxLongSide:
+                    settings.photoQualityPreset == 'standard' ? 1440 : 3000,
+                jpegQuality:
+                    settings.photoQualityPreset == 'standard' ? 82 : 92,
               );
       if (!mounted) return;
       if (batchResult.watermarkedPaths.isNotEmpty) {

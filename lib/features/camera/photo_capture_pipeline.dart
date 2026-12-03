@@ -224,6 +224,8 @@ class PhotoCapturePipeline {
     required String remark,
     bool syncToGallery = true,
     AddressDetailLevel addressDetailLevel = AddressDetailLevel.standard,
+    int maxLongSide = 2400,
+    int jpegQuality = 92,
     void Function(int current, int total)? onProgress,
   }) async {
     final successes = <CapturePipelineResult>[];
@@ -302,6 +304,8 @@ class PhotoCapturePipeline {
           isImported: true,
           overrideShootTime: exif.shootTime ?? DateTime.now(),
           syncToGallery: syncToGallery,
+          maxLongSide: maxLongSide,
+          jpegQuality: jpegQuality,
         );
         successes.add(res);
       } catch (e) {

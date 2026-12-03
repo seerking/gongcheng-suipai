@@ -223,7 +223,7 @@ class CameraControllerManager {
 
     final next = CameraController(
       camera,
-      ResolutionPreset.veryHigh,
+      ResolutionPreset.max,
       enableAudio: false,
       imageFormatGroup: ImageFormatGroup.jpeg,
     );
