@@ -18,6 +18,8 @@ class WatermarkFieldKey {
   static const String supervisorUnit = 'supervisor_unit';
   static const String manager = 'manager';
   static const String weather = 'weather';
+  static const String altitude = 'altitude';
+  static const String heading = 'heading';
   static const String staticText = 'static_text';
 }
 
@@ -549,6 +551,8 @@ class WatermarkRenderContext {
     this.supervisorUnit = '',
     this.manager = '',
     this.weather = '',
+    this.altitude,
+    this.heading,
     this.logoPath,
   });
 
@@ -573,6 +577,8 @@ class WatermarkRenderContext {
       supervisorUnit: _asString(map['supervisorUnit'], ''),
       manager: _asString(map['manager'], ''),
       weather: _asString(map['weather'], ''),
+      altitude: map['altitude'] is num ? (map['altitude'] as num).toDouble() : null,
+      heading: map['heading'] is num ? (map['heading'] as num).toDouble() : null,
       logoPath: map['logoPath'] as String?,
     );
   }
@@ -590,6 +596,8 @@ class WatermarkRenderContext {
   final String supervisorUnit;
   final String manager;
   final String weather;
+  final double? altitude;
+  final double? heading;
   final String? logoPath;
 
   String resolveFieldValue(WatermarkField field) {
@@ -633,6 +641,14 @@ class WatermarkRenderContext {
         return clientUnit;
       case WatermarkFieldKey.contractorUnit:
         return contractorUnit;
+      case WatermarkFieldKey.altitude:
+        if (altitude == null) return '';
+        return '${altitude!.toStringAsFixed(1)} m';
+      case WatermarkFieldKey.heading:
+        if (heading == null || heading! < 0) return '';
+        const dirs = ['正北', '东北', '正东', '东南', '正南', '西南', '正西', '西北'];
+        final idx = (((heading! % 360) + 22.5) ~/ 45) % 8;
+        return '${dirs[idx]} ${heading!.round()}°';
       case WatermarkFieldKey.supervisorUnit:
         return supervisorUnit;
       case WatermarkFieldKey.manager:

@@ -241,6 +241,8 @@ class AppUpdateService {
   }
 
   Future<String>? _activeDownloadFuture;
+  final List<void Function(double progress, int receivedBytes, int totalBytes)>
+      _progressListeners = [];
 
   /// 下载 APK：Android 走原生 HttpURLConnection（兼容系统代理与重定向），非 Android 走 Dart HTTP。
   Future<String> downloadApk({
@@ -248,16 +250,29 @@ class AppUpdateService {
     required void Function(double progress, int receivedBytes, int totalBytes)
         onProgress,
   }) async {
+    _progressListeners.add(onProgress);
     final inflight = _activeDownloadFuture;
     if (inflight != null) {
-      return inflight;
+      try {
+        return await inflight;
+      } finally {
+        _progressListeners.remove(onProgress);
+      }
     }
 
-    final future = _downloadApkInternal(release: release, onProgress: onProgress);
+    final future = _downloadApkInternal(
+      release: release,
+      onProgress: (progress, received, total) {
+        for (final listener in List.of(_progressListeners)) {
+          listener(progress, received, total);
+        }
+      },
+    );
     _activeDownloadFuture = future;
     try {
       return await future;
     } finally {
+      _progressListeners.remove(onProgress);
       if (identical(_activeDownloadFuture, future)) {
         _activeDownloadFuture = null;
       }

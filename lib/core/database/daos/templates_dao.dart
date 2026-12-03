@@ -69,6 +69,11 @@ class TemplatesDao extends DatabaseAccessor<AppDatabase>
       throw ArgumentError('updateTemplate requires an id.');
     }
     return transaction(() async {
+      final existing = await (select(templates)
+            ..where((t) => t.id.equals(entry.id.value)))
+          .getSingleOrNull();
+      if (existing == null) return false;
+
       final shouldBeDefault =
           entry.isDefault.present && entry.isDefault.value;
       if (shouldBeDefault) {
@@ -86,6 +91,11 @@ class TemplatesDao extends DatabaseAccessor<AppDatabase>
   /// 切换默认模板（事务内保证同一时刻仅一个默认模板）。
   Future<void> setDefaultTemplate(String templateId) async {
     await transaction(() async {
+      final existing = await (select(templates)
+            ..where((t) => t.id.equals(templateId)))
+          .getSingleOrNull();
+      if (existing == null) return;
+
       await update(templates).write(
         const TemplatesCompanion(isDefault: Value(false)),
       );

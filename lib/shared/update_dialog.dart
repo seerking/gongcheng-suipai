@@ -13,7 +13,7 @@ Future<void> showAppUpdateDialog(
 }) {
   return showDialog<void>(
     context: context,
-    barrierDismissible: false,
+    barrierDismissible: true,
     builder: (ctx) =>
         _AppUpdateDialog(release: release, currentVersion: currentVersion),
   );
@@ -73,9 +73,6 @@ class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog>
     });
     try {
       await updater.installApk(apkPath);
-      if (mounted) {
-        Navigator.of(context).pop();
-      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -105,7 +102,6 @@ class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog>
             return;
           }
           await updater.installApk(existingPath);
-          if (mounted) Navigator.of(context).pop();
           return;
         }
       } catch (e) {
@@ -159,7 +155,7 @@ class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog>
 
       await updater.installApk(apkPath);
       if (mounted) {
-        Navigator.of(context).pop();
+        setState(() => _downloading = false);
       }
     } catch (e) {
       if (!mounted) return;

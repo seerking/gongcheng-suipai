@@ -592,14 +592,12 @@ class ConfigTransferService {
       }
     }
 
-    // 4. 同步常用施工部位快捷词
-    if (bundle.quickParts.isNotEmpty) {
-      await quickPartsDao.replaceForProject(
-        projectId: activeProjectId,
-        partNames: bundle.quickParts,
-        idGenerator: _uuid.v4,
-      );
-    }
+    // 4. 同步常用施工部位快捷词（含空列表清空旧词）
+    await quickPartsDao.replaceForProject(
+      projectId: activeProjectId,
+      partNames: bundle.quickParts,
+      idGenerator: _uuid.v4,
+    );
 
     // 5. 应用水印布局、颜色、透明度、圆角与字段配置到当前默认模板
     final templates = await templatesDao.getAllTemplates();

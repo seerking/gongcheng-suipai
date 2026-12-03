@@ -206,13 +206,31 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
     });
   }
 
-  void _resetToFactoryDefault() {
+  Future<void> _resetToFactoryDefault() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('恢复出厂默认'),
+        content: const Text('确定要将当前模板的横屏与竖屏两套配置（布局、字段、样式与 LOGO）全部恢复为出厂默认吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认恢复'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     final factoryConfig = ref
         .read(templateServiceProvider)
         .getFactoryDefaultConfig(widget.template);
     _commitConfig(factoryConfig);
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已恢复默认配置（点击右上角保存后生效）')),
+      const SnackBar(content: Text('已恢复横屏与竖屏默认配置（点击右上角保存后生效）')),
     );
   }
 
@@ -634,6 +652,12 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
                 icon: const Icon(Icons.arrow_upward, size: 18),
                 onPressed: index == 0 ? null : () => _moveField(index, -1),
               ),
+              if (field.fieldKey == WatermarkFieldKey.shootTime)
+                IconButton(
+                  tooltip: '时间格式',
+                  icon: const Icon(Icons.schedule, size: 18),
+                  onPressed: () => _editTimeFormat(index, field),
+                ),
               IconButton(
                 tooltip: '下移',
                 icon: const Icon(Icons.arrow_downward, size: 18),
@@ -652,6 +676,37 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
     final next = List<WatermarkField>.from(_workingConfig.fields);
     final item = next.removeAt(index);
     next.insert(index + delta, item);
+    _commitConfig(_workingConfig.copyWith(fields: next));
+  }
+
+  Future<void> _editTimeFormat(int index, WatermarkField field) async {
+    const formats = <String>[
+      'yyyy-MM-dd HH:mm:ss',
+      'yyyy-MM-dd HH:mm',
+      'yyyy/MM/dd HH:mm:ss',
+      'yyyy/MM/dd HH:mm',
+      'yyyy-MM-dd',
+    ];
+    final current = field.timeFormat ?? 'yyyy-MM-dd HH:mm:ss';
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('选择时间显示格式'),
+        children: formats.map((fmt) {
+          final isSelected = fmt == current;
+          return ListTile(
+            title: Text(fmt),
+            trailing: isSelected
+                ? Icon(Icons.check, color: Theme.of(ctx).colorScheme.primary)
+                : null,
+            onTap: () => Navigator.of(ctx).pop(fmt),
+          );
+        }).toList(),
+      ),
+    );
+    if (selected == null || selected == current) return;
+    final next = List<WatermarkField>.from(_workingConfig.fields);
+    next[index] = field.copyWith(timeFormat: selected);
     _commitConfig(_workingConfig.copyWith(fields: next));
   }
 
