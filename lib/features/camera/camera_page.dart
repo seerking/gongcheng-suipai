@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/camera/camera_controller_manager.dart';
 import '../../core/database/app_database.dart';
@@ -60,6 +61,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
   /// 原图落盘、水印合成、入库与相册同步在后台依次串行完成，避免内存尖峰。
   Future<void> _saveQueue = Future<void>.value();
   int _pendingSaveCount = 0;
+  List<String> _lastWatermarkedPaths = const [];
 
   /// 默认工程创建的单飞 Future，避免无项目时同时触发两次创建。
   Future<Project>? _ensuringProject;
@@ -598,7 +600,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
 
     _saveQueue = _saveQueue.then((_) async {
       try {
-        await pipeline.processPhoto(
+        final result = await pipeline.processPhoto(
           sourceFilePath: sourcePath,
           project: project,
           template: template,
@@ -614,6 +616,11 @@ class _CameraPageState extends ConsumerState<CameraPage>
               settings.photoQualityPreset == 'standard' ? 1920 : 3000,
           jpegQuality: settings.photoQualityPreset == 'standard' ? 85 : 92,
         );
+        if (mounted) {
+          setState(() {
+            _lastWatermarkedPaths = [result.watermarkedPath];
+          });
+        }
       } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -717,12 +724,25 @@ class _CameraPageState extends ConsumerState<CameraPage>
                 addressDetailLevel: settings.addressDetailLevel,
               );
       if (!mounted) return;
+      if (batchResult.watermarkedPaths.isNotEmpty) {
+        setState(() {
+          _lastWatermarkedPaths = batchResult.watermarkedPaths;
+        });
+      }
       final msg = batchResult.failureCount == 0
           ? '相册补打完成：成功合成 ${batchResult.successCount} 张水印照片并已归档'
           : '相册补打完成：成功 ${batchResult.successCount} 张，失败 ${batchResult.failureCount} 张'
               '（${batchResult.failures.map((f) => f.fileName).join('、')}）';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg)),
+        SnackBar(
+          content: Text(msg),
+          action: batchResult.watermarkedPaths.isNotEmpty
+              ? SnackBarAction(
+                  label: '转发到微信',
+                  onPressed: _shareLastPhotos,
+                )
+              : null,
+        ),
       );
     } catch (e) {
       if (!mounted) return;
@@ -735,6 +755,32 @@ class _CameraPageState extends ConsumerState<CameraPage>
           _importing = false;
         });
       }
+    }
+  }
+
+  Future<void> _shareLastPhotos() async {
+    final validPaths = _lastWatermarkedPaths
+        .where((path) => path.isNotEmpty && File(path).existsSync())
+        .toList();
+    if (validPaths.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('暂无可转发的水印照片，请先拍照或从相册导入')),
+      );
+      return;
+    }
+
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          files: validPaths.map(XFile.new).toList(),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('调起系统分享失败：$e')),
+      );
     }
   }
 
@@ -1566,7 +1612,57 @@ class _CameraPageState extends ConsumerState<CameraPage>
                   onChanged: (_) => setState(() {}),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
+              Tooltip(
+                message: _lastWatermarkedPaths.isEmpty
+                    ? '拍完或导入照片后可转发到微信'
+                    : '转发最近 ${_lastWatermarkedPaths.length} 张水印照片到微信',
+                child: InkWell(
+                  onTap: _lastWatermarkedPaths.isEmpty ? null : _shareLastPhotos,
+                  borderRadius: BorderRadius.circular(6),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _lastWatermarkedPaths.isEmpty
+                          ? Colors.white10
+                          : Colors.green.withValues(alpha: 0.25),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: _lastWatermarkedPaths.isEmpty
+                            ? Colors.white24
+                            : Colors.greenAccent,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(
+                          Icons.share,
+                          size: 16,
+                          color: _lastWatermarkedPaths.isEmpty
+                              ? Colors.white38
+                              : Colors.greenAccent,
+                        ),
+                        if (_lastWatermarkedPaths.length > 1) ...[
+                          const SizedBox(width: 3),
+                          Text(
+                            '${_lastWatermarkedPaths.length}',
+                            style: const TextStyle(
+                              color: Colors.greenAccent,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
               Expanded(
                 child: TextField(
                   controller: _remarkController,

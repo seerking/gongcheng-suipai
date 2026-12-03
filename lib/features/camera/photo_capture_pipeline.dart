@@ -57,6 +57,8 @@ class GalleryBatchImportResult {
 
   int get successCount => successes.length;
   int get failureCount => failures.length;
+  List<String> get watermarkedPaths =>
+      successes.map((e) => e.watermarkedPath).toList();
 }
 
 /// 拍照与相册补打统一异步流水线（严格遵守红线 1、4、5、6）：
