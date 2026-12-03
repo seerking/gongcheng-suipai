@@ -1515,45 +1515,106 @@ class _CameraPageState extends ConsumerState<CameraPage>
           ? '点击填写施工部位 / 备注（支持高频快选）'
           : '部位：${_partController.text.trim()}'
               '${_remarkController.text.trim().isEmpty ? "" : " · ${_remarkController.text.trim()}"}';
-      return Align(
-        alignment: Alignment.centerLeft,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(20),
-          onTap: () => setState(() => _quickBarExpanded = true),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.68),
+      return Row(
+        children: <Widget>[
+          Flexible(
+            child: InkWell(
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: Colors.white24),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                const Icon(
-                  Icons.edit_note,
-                  color: Colors.amberAccent,
-                  size: 18,
+              onTap: () => setState(() => _quickBarExpanded = true),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 7,
                 ),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    summary,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 12),
-                  ),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.68),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: Colors.white24),
                 ),
-                const SizedBox(width: 4),
-                const Icon(
-                  Icons.expand_less,
-                  color: Colors.white70,
-                  size: 18,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    const Icon(
+                      Icons.edit_note,
+                      color: Colors.amberAccent,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        summary,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    const Icon(
+                      Icons.expand_less,
+                      color: Colors.white70,
+                      size: 18,
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
-        ),
+          const SizedBox(width: 8),
+          Tooltip(
+            message: _lastWatermarkedPaths.isEmpty
+                ? '拍完或导入照片后可转发到微信'
+                : '转发最近 ${_lastWatermarkedPaths.length} 张水印照片到微信',
+            child: InkWell(
+              onTap: _lastWatermarkedPaths.isEmpty ? null : _shareLastPhotos,
+              borderRadius: BorderRadius.circular(20),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: _lastWatermarkedPaths.isEmpty
+                      ? Colors.black.withValues(alpha: 0.5)
+                      : Colors.green.withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: _lastWatermarkedPaths.isEmpty
+                        ? Colors.white24
+                        : Colors.greenAccent,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      Icons.share,
+                      size: 16,
+                      color: _lastWatermarkedPaths.isEmpty
+                          ? Colors.white38
+                          : Colors.greenAccent,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      _lastWatermarkedPaths.length > 1
+                          ? '转发(${_lastWatermarkedPaths.length})'
+                          : '转发',
+                      style: TextStyle(
+                        color: _lastWatermarkedPaths.isEmpty
+                            ? Colors.white38
+                            : Colors.greenAccent,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
       );
     }
 
