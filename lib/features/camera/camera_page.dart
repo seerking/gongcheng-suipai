@@ -728,22 +728,41 @@ class _CameraPageState extends ConsumerState<CameraPage>
         setState(() {
           _lastWatermarkedPaths = batchResult.watermarkedPaths;
         });
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('相册补打完成'),
+            content: Text(
+              batchResult.failureCount == 0
+                  ? '成功合成 ${batchResult.successCount} 张水印照片并已归档。'
+                  : '成功 ${batchResult.successCount} 张，失败 ${batchResult.failureCount} 张'
+                      '（${batchResult.failures.map((f) => f.fileName).join('、')}）。',
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('完成'),
+              ),
+              FilledButton.icon(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  _shareLastPhotos();
+                },
+                icon: const Icon(Icons.share, size: 18),
+                label: Text('转发到微信 (${batchResult.successCount})'),
+              ),
+            ],
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '相册补打失败：${batchResult.failures.map((f) => f.fileName).join('、')}',
+            ),
+          ),
+        );
       }
-      final msg = batchResult.failureCount == 0
-          ? '相册补打完成：成功合成 ${batchResult.successCount} 张水印照片并已归档'
-          : '相册补打完成：成功 ${batchResult.successCount} 张，失败 ${batchResult.failureCount} 张'
-              '（${batchResult.failures.map((f) => f.fileName).join('、')}）';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          action: batchResult.watermarkedPaths.isNotEmpty
-              ? SnackBarAction(
-                  label: '转发到微信',
-                  onPressed: _shareLastPhotos,
-                )
-              : null,
-        ),
-      );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
