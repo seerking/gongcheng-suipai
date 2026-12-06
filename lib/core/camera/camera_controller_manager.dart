@@ -104,20 +104,32 @@ class CameraControllerManager {
     }
   }
 
-  /// 循环切换闪光灯模式（自动 -> 开启 -> 关闭）。
-  Future<FlashMode> cycleFlashMode() async {
-    final next = switch (_flashMode) {
+  /// 计算下一档闪光灯模式：关闭 -> 自动 -> 强制闪光 -> 常亮补光（暗处/隧道/地下室）-> 关闭。
+  static FlashMode nextFlashMode(FlashMode current) {
+    return switch (current) {
+      FlashMode.off => FlashMode.auto,
       FlashMode.auto => FlashMode.always,
-      FlashMode.always => FlashMode.off,
-      _ => FlashMode.auto,
+      FlashMode.always => FlashMode.torch,
+      FlashMode.torch => FlashMode.off,
     };
+  }
+
+  /// 循环切换闪光灯/补光灯模式（关闭 -> 自动 -> 强制闪光 -> 常亮补光 -> 关闭）。
+  Future<FlashMode> cycleFlashMode() async {
+    final next = nextFlashMode(_flashMode);
     final ctrl = _controller;
     if (ctrl != null && ctrl.value.isInitialized) {
       try {
         await ctrl.setFlashMode(next);
         _flashMode = next;
       } catch (_) {
-        // 前置摄像头或无闪光灯设备保持原状态，避免 UI 与硬件状态不一致
+        // 若机型不支持常亮补光，自动跳过回到关闭，避免卡在 always 无法切换
+        if (next == FlashMode.torch) {
+          try {
+            await ctrl.setFlashMode(FlashMode.off);
+            _flashMode = FlashMode.off;
+          } catch (_) {}
+        }
       }
     } else {
       _flashMode = next;

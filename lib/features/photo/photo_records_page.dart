@@ -36,6 +36,9 @@ class _PhotoRecordsPageState extends ConsumerState<PhotoRecordsPage> {
   bool _onlyUnsynced = false;
   bool _selectionMode = false;
   bool _retryingSync = false;
+  bool _batchWorking = false;
+  int _batchCurrent = 0;
+  int _batchTotal = 0;
   final Set<String> _selectedIds = <String>{};
   final TextEditingController _searchController = TextEditingController();
   int _imageRefreshEpoch = 0;
@@ -154,6 +157,275 @@ class _PhotoRecordsPageState extends ConsumerState<PhotoRecordsPage> {
     }
   }
 
+  Future<void> _batchRestampSelected(List<Photo> visiblePhotos) async {
+    if (_batchWorking) return;
+    final chosen = visiblePhotos
+        .where((p) => _selectedIds.contains(p.id))
+        .toList();
+    if (chosen.isEmpty) return;
+
+    final templates = await ref.read(templatesDaoProvider).getAllTemplates();
+    if (!mounted || templates.isEmpty) return;
+
+    String? selectedTemplateId; // null 表示保持各照片原模板
+    final projectCtrl = TextEditingController();
+    final partCtrl = TextEditingController();
+    final remarkCtrl = TextEditingController();
+    final addressCtrl = TextEditingController();
+    var syncAfterRestamp = true;
+
+    final confirmed = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            8,
+            16,
+            MediaQuery.of(ctx).viewInsets.bottom + 16,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '批量无损重打水印（已选 ${chosen.length} 张）',
+                  style: Theme.of(ctx).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '留空项将保留每张照片原有内容，原始拍摄时间、经纬度、海拔与无水印原图均保持不变。',
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String?>(
+                  initialValue: selectedTemplateId,
+                  decoration: const InputDecoration(
+                    labelText: '水印模板',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  items: <DropdownMenuItem<String?>>[
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('保持各照片原模板'),
+                    ),
+                    for (final t in templates)
+                      DropdownMenuItem<String?>(
+                        value: t.id,
+                        child: Text(t.name),
+                      ),
+                  ],
+                  onChanged: (id) =>
+                      setSheetState(() => selectedTemplateId = id),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: projectCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '统一修改工程名称（留空不改）',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: partCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '统一修改施工部位（留空不改）',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: remarkCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '统一修改现场备注（留空不改）',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: addressCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '统一修改拍摄地点（留空不改）',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: syncAfterRestamp,
+                  onChanged: (v) =>
+                      setSheetState(() => syncAfterRestamp = v ?? true),
+                  title: const Text('重打后同步写入系统相册'),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: () => Navigator.of(ctx).pop(true),
+                    icon: const Icon(Icons.auto_fix_high, size: 18),
+                    label: Text('开始批量重打 (${chosen.length} 张)'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final nextProject = projectCtrl.text.trim();
+    final nextPart = partCtrl.text.trim();
+    final nextRemark = remarkCtrl.text.trim();
+    final nextAddr = addressCtrl.text.trim();
+    projectCtrl.dispose();
+    partCtrl.dispose();
+    remarkCtrl.dispose();
+    addressCtrl.dispose();
+
+    if (confirmed != true || !mounted) return;
+    final overrideTemplate = selectedTemplateId == null
+        ? null
+        : templates.cast<Template?>().firstWhere(
+              (t) => t?.id == selectedTemplateId,
+              orElse: () => null,
+            );
+
+    setState(() {
+      _batchWorking = true;
+      _batchCurrent = 0;
+      _batchTotal = chosen.length;
+    });
+
+    try {
+      final settings = ref.read(appSettingsProvider);
+      final res =
+          await ref.read(photoRecordServiceProvider).batchRestampPhotos(
+                photos: chosen,
+                overrideTemplate: overrideTemplate,
+                projectNameOverride: nextProject,
+                partNameOverride: nextPart,
+                remarkOverride: nextRemark,
+                addressOverride: nextAddr,
+                syncToGallery: syncAfterRestamp,
+                groupByProject: settings.gallerySubfolderByProject,
+                maxLongSide: settings.maxLongSidePx,
+                jpegQuality: settings.jpegQuality,
+                onProgress: (current, total) {
+                  if (!mounted) return;
+                  setState(() {
+                    _batchCurrent = current;
+                    _batchTotal = total;
+                  });
+                },
+              );
+
+      for (final p in chosen) {
+        if (p.watermarkedPath.trim().isNotEmpty) {
+          await FileImage(File(p.watermarkedPath)).evict();
+        }
+      }
+      if (!mounted) return;
+      final summary = res.failedCount == 0
+          ? '批量重打完成：成功 ${res.succeededCount} 张'
+              '${syncAfterRestamp ? "（已同步相册 ${res.syncedToGalleryCount} 张）" : ""}'
+          : '批量重打完成：成功 ${res.succeededCount} 张，失败 ${res.failedCount} 张（原图缺失或损坏）';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(summary)),
+      );
+      setState(() {
+        _selectionMode = false;
+        _selectedIds.clear();
+        _imageRefreshEpoch += 1;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('批量重打失败：$e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _batchWorking = false;
+          _batchCurrent = 0;
+          _batchTotal = 0;
+        });
+      }
+    }
+  }
+
+  Future<void> _batchDeleteSelected(List<Photo> visiblePhotos) async {
+    if (_batchWorking) return;
+    final chosen = visiblePhotos
+        .where((p) => _selectedIds.contains(p.id))
+        .toList();
+    if (chosen.isEmpty) return;
+
+    var deleteOriginals = false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text('删除选中的 ${chosen.length} 条记录？'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Text('将移除应用内拍摄记录与私有成品缓存，不会删除系统相册中的照片。'),
+              const SizedBox(height: 8),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: deleteOriginals,
+                onChanged: (v) =>
+                    setDialogState(() => deleteOriginals = v ?? false),
+                title: const Text('同时删除私有无水印原图'),
+                subtitle: const Text('删除原图后将无法再次重打水印'),
+              ),
+            ],
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('确认删除'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _batchWorking = true);
+    try {
+      final svc = ref.read(photoRecordServiceProvider);
+      for (final p in chosen) {
+        await svc.deletePhotoRecord(p, deleteOriginalFile: deleteOriginals);
+      }
+      if (!mounted) return;
+      setState(() {
+        _selectionMode = false;
+        _selectedIds.clear();
+        _imageRefreshEpoch += 1;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已删除 ${chosen.length} 条拍摄记录')),
+      );
+    } finally {
+      if (mounted) setState(() => _batchWorking = false);
+    }
+  }
+
   Future<void> _openPhotoDetail(Photo photo) async {
     final changed = await showDialog<bool>(
       context: context,
@@ -194,40 +466,46 @@ class _PhotoRecordsPageState extends ConsumerState<PhotoRecordsPage> {
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          _selectionMode ? '已选 ${_selectedIds.length} 张' : '拍摄记录与重打',
+          _batchWorking
+              ? '处理中 ($_batchCurrent/$_batchTotal)'
+              : (_selectionMode ? '已选 ${_selectedIds.length} 张' : '拍摄记录与重打'),
         ),
         actions: <Widget>[
           if (_selectionMode) ...<Widget>[
             TextButton(
-              onPressed: () {
-                setState(() {
-                  if (_selectedIds.length == filtered.length) {
-                    _selectedIds.clear();
-                  } else {
-                    _selectedIds
-                      ..clear()
-                      ..addAll(filtered.map((p) => p.id));
-                  }
-                });
-              },
+              onPressed: _batchWorking
+                  ? null
+                  : () {
+                      setState(() {
+                        if (_selectedIds.length == filtered.length) {
+                          _selectedIds.clear();
+                        } else {
+                          _selectedIds
+                            ..clear()
+                            ..addAll(filtered.map((p) => p.id));
+                        }
+                      });
+                    },
               child: Text(
                 _selectedIds.length == filtered.length ? '取消全选' : '全选',
               ),
             ),
             TextButton(
-              onPressed: () {
-                setState(() {
-                  _selectionMode = false;
-                  _selectedIds.clear();
-                });
-              },
+              onPressed: _batchWorking
+                  ? null
+                  : () {
+                      setState(() {
+                        _selectionMode = false;
+                        _selectedIds.clear();
+                      });
+                    },
               child: const Text('完成'),
             ),
           ] else if (filtered.isNotEmpty)
             TextButton.icon(
               onPressed: () => setState(() => _selectionMode = true),
               icon: const Icon(Icons.checklist, size: 18),
-              label: const Text('多选转发'),
+              label: const Text('多选操作'),
             ),
         ],
       ),
@@ -532,15 +810,48 @@ class _PhotoRecordsPageState extends ConsumerState<PhotoRecordsPage> {
       ),
       bottomNavigationBar: _selectionMode
           ? SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: FilledButton.icon(
-                  onPressed: _selectedIds.isEmpty
-                      ? null
-                      : () => _shareSelectedPhotos(filtered),
-                  icon: const Icon(Icons.share, size: 18),
-                  label: Text('转发所选照片 (${_selectedIds.length})'),
-                ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (_batchWorking && _batchTotal > 0)
+                    LinearProgressIndicator(
+                      value: (_batchCurrent / _batchTotal).clamp(0.0, 1.0),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: (_selectedIds.isEmpty || _batchWorking)
+                                ? null
+                                : () => _batchRestampSelected(filtered),
+                            icon: const Icon(Icons.auto_fix_high, size: 17),
+                            label: const Text('批量重打'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: (_selectedIds.isEmpty || _batchWorking)
+                                ? null
+                                : () => _shareSelectedPhotos(filtered),
+                            icon: const Icon(Icons.share, size: 17),
+                            label: Text('转发 (${_selectedIds.length})'),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        IconButton(
+                          tooltip: '批量删除',
+                          onPressed: (_selectedIds.isEmpty || _batchWorking)
+                              ? null
+                              : () => _batchDeleteSelected(filtered),
+                          icon: const Icon(Icons.delete_outline),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             )
           : null,
@@ -778,6 +1089,41 @@ class _PhotoDetailDialogState extends ConsumerState<_PhotoDetailDialog> {
     }
   }
 
+  Future<void> _retrySyncCurrent() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final settings = ref.read(appSettingsProvider);
+      final ok = await ref
+          .read(photoRecordServiceProvider)
+          .retrySyncSinglePhoto(
+            _photo,
+            groupByProject: settings.gallerySubfolderByProject,
+            maxLongSide: settings.maxLongSidePx,
+            jpegQuality: settings.jpegQuality,
+          );
+      final refreshed =
+          await ref.read(photosDaoProvider).getPhotoById(_photo.id);
+      if (!mounted) return;
+      if (refreshed != null) {
+        setState(() {
+          _photo = refreshed;
+          _changed = true;
+          _imgVersion += 1;
+        });
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ok ? '已成功同步至系统相册' : '同步失败，请检查存储/相册权限或原图是否存在',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _deleteCurrent() async {
     var deleteOriginal = false;
     final confirmed = await showDialog<bool>(
@@ -968,6 +1314,12 @@ class _PhotoDetailDialogState extends ConsumerState<_PhotoDetailDialog> {
                     icon: const Icon(Icons.delete_outline, size: 17),
                     label: const Text('删除'),
                   ),
+                  if (!_photo.syncedToGallery)
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : _retrySyncCurrent,
+                      icon: const Icon(Icons.cloud_upload_outlined, size: 17),
+                      label: const Text('补同步'),
+                    ),
                   OutlinedButton.icon(
                     onPressed: _busy ? null : _openRestampSheet,
                     icon: const Icon(Icons.auto_fix_high, size: 17),

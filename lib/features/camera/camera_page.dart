@@ -60,6 +60,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
   String? _cameraError;
   bool _capturing = false;
   bool _importing = false;
+  int _importCurrent = 0;
+  int _importTotal = 0;
   bool _quickBarExpanded = false;
   bool _shutterFlashing = false;
   Timer? _shutterFlashTimer;
@@ -906,6 +908,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
 
     setState(() {
       _importing = true;
+      _importCurrent = 0;
+      _importTotal = picked.length;
       _partController.text = partText;
       _remarkController.text = remarkText;
     });
@@ -929,6 +933,13 @@ class _CameraPageState extends ConsumerState<CameraPage>
                 jpegQuality: settings.jpegQuality,
                 forcedShootTime: trustedSnapshot?.time,
                 timeVerified: trustedSnapshot?.isNetworkVerified ?? false,
+                onProgress: (current, total) {
+                  if (!mounted) return;
+                  setState(() {
+                    _importCurrent = current;
+                    _importTotal = total;
+                  });
+                },
               );
       if (!mounted) return;
       if (batchResult.watermarkedPaths.isNotEmpty) {
@@ -985,6 +996,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
       if (mounted) {
         setState(() {
           _importing = false;
+          _importCurrent = 0;
+          _importTotal = 0;
         });
       }
     }
@@ -1053,12 +1066,27 @@ class _CameraPageState extends ConsumerState<CameraPage>
 
   IconData _flashIcon(FlashMode mode) {
     switch (mode) {
+      case FlashMode.torch:
+        return Icons.flashlight_on;
       case FlashMode.always:
         return Icons.flash_on;
       case FlashMode.off:
         return Icons.flash_off;
       default:
         return Icons.flash_auto;
+    }
+  }
+
+  String _flashTooltip(FlashMode mode) {
+    switch (mode) {
+      case FlashMode.torch:
+        return '常亮补光（点击关闭）';
+      case FlashMode.always:
+        return '强制闪光（点击切换常亮补光）';
+      case FlashMode.off:
+        return '闪光灯已关闭（点击切换自动）';
+      default:
+        return '自动闪光（点击切换强制闪光）';
     }
   }
 
@@ -1280,10 +1308,12 @@ class _CameraPageState extends ConsumerState<CameraPage>
                   ),
                   IconButton(
                     visualDensity: VisualDensity.compact,
-                    tooltip: '闪光灯',
+                    tooltip: _flashTooltip(_cameraManager.flashMode),
                     icon: Icon(
                       _flashIcon(_cameraManager.flashMode),
-                      color: Colors.white,
+                      color: _cameraManager.flashMode == FlashMode.torch
+                          ? Colors.amberAccent
+                          : Colors.white,
                       size: 21,
                     ),
                     onPressed: () async {
@@ -1746,8 +1776,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
                   ),
                 ),
 
-              // 后台水印合成与相册写入队列提示（不阻塞连拍）
-              if (_pendingSaveCount > 0)
+              // 后台水印合成与相册导入进度提示（不阻塞连拍）
+              if (_pendingSaveCount > 0 || _importing)
                 Positioned(
                   top: 10,
                   left: 12,
@@ -1774,7 +1804,11 @@ class _CameraPageState extends ConsumerState<CameraPage>
                           ),
                           const SizedBox(width: 6),
                           Text(
-                            '后台保存中 ($_pendingSaveCount)',
+                            _importing
+                                ? (_importTotal > 0
+                                    ? '补打中 ($_importCurrent/$_importTotal)'
+                                    : '补打中...')
+                                : '后台保存中 ($_pendingSaveCount)',
                             style: const TextStyle(
                               color: Colors.white,
                               fontSize: 11,

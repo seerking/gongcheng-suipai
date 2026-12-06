@@ -3,9 +3,11 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:camera/camera.dart';
 import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gongcheng_suipai/core/camera/camera_controller_manager.dart';
 import 'package:gongcheng_suipai/core/database/app_database.dart';
 import 'package:gongcheng_suipai/core/location/location_service.dart';
 import 'package:gongcheng_suipai/core/storage/app_storage_service.dart';
@@ -279,5 +281,114 @@ void main() {
         await tempDir.delete(recursive: true);
       }
     }
+  });
+
+  test('PhotoRecordService.batchRestampPhotos applies non-empty overrides, isolates missing originals, and reports progress',
+      () async {
+    final tempDir = await Directory.systemTemp.createTemp('batch_restamp_');
+    final db = AppDatabase(NativeDatabase.memory());
+    try {
+      final storage =
+          AppStorageService(baseDirectoryProvider: () async => tempDir);
+      await storage.ensureInitialized();
+      final gallery = _RecordingGalleryExportService();
+      final service = PhotoRecordService(
+        photosDao: db.photosDao,
+        templatesDao: db.templatesDao,
+        storageService: storage,
+        galleryExportService: gallery,
+      );
+
+      final t1 = DateTime(2026, 12, 5, 8, 0, 0);
+      final t2 = DateTime(2026, 12, 5, 9, 0, 0);
+      await db.projectsDao.insertProject(
+        ProjectsCompanion.insert(
+          id: 'proj-b1',
+          name: '旧项目名',
+          createdAt: t1,
+          updatedAt: t1,
+        ),
+      );
+      final png = await _createSolidPngBytes(320, 240);
+      final orig1 = await storage.buildOriginalPhotoPath('proj-b1', 'b1');
+      final orig2Missing = await storage.buildOriginalPhotoPath('proj-b1', 'b2');
+      await File(orig1).writeAsBytes(png, flush: true);
+      // orig2Missing 故意不落盘，验证单张缺失不中断整批
+
+      await db.photosDao.insertPhoto(
+        PhotosCompanion.insert(
+          id: 'b1',
+          projectId: 'proj-b1',
+          templateId: PresetTemplates.standardId,
+          partName: const Value('旧部位'),
+          remark: const Value('保留的原备注'),
+          originalPath: orig1,
+          watermarkedPath: const Value(''),
+          shootTime: t1,
+          syncedToGallery: const Value(false),
+          metadataJson: WatermarkRenderContext(
+            projectName: '旧项目名',
+            partName: '旧部位',
+            remark: '保留的原备注',
+            shootTime: t1,
+            address: '原地址A',
+          ).toSnapshotJson(),
+        ),
+      );
+      await db.photosDao.insertPhoto(
+        PhotosCompanion.insert(
+          id: 'b2',
+          projectId: 'proj-b1',
+          templateId: PresetTemplates.standardId,
+          originalPath: orig2Missing,
+          watermarkedPath: const Value(''),
+          shootTime: t2,
+          syncedToGallery: const Value(false),
+          metadataJson: '{}',
+        ),
+      );
+
+      final rows = await db.photosDao.getPhotosByProject('proj-b1');
+      final progressEvents = <(int, int)>[];
+      final res = await service.batchRestampPhotos(
+        photos: rows,
+        partNameOverride: '统一新部位 K3+100',
+        remarkOverride: '', // 留空则保留原备注
+        syncToGallery: true,
+        onProgress: (c, t) => progressEvents.add((c, t)),
+      );
+
+      expect(progressEvents, <(int, int)>[(1, 2), (2, 2)]);
+      expect(res.succeededCount, 1);
+      expect(res.failedCount, 1);
+      expect(res.syncedToGalleryCount, 1);
+
+      final b1Updated = (await db.photosDao.getPhotoById('b1'))!;
+      expect(b1Updated.partName, '统一新部位 K3+100');
+      expect(b1Updated.remark, '保留的原备注');
+      expect(b1Updated.syncedToGallery, isTrue);
+    } finally {
+      await db.close();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
+  });
+
+  test('CameraControllerManager.nextFlashMode cycles off -> auto -> always -> torch -> off',
+      () {
+    expect(CameraControllerManager.nextFlashMode(FlashMode.off), FlashMode.auto);
+    expect(
+      CameraControllerManager.nextFlashMode(FlashMode.auto),
+      FlashMode.always,
+    );
+    expect(
+      CameraControllerManager.nextFlashMode(FlashMode.always),
+      FlashMode.torch,
+    );
+    expect(
+      CameraControllerManager.nextFlashMode(FlashMode.torch),
+      FlashMode.off,
+    );
   });
 }

@@ -47,6 +47,19 @@ class RetrySyncResult {
   final int failedCount;
 }
 
+/// 批量无损重打水印执行结果。
+class BatchRestampResult {
+  const BatchRestampResult({
+    required this.succeededCount,
+    required this.failedCount,
+    required this.syncedToGalleryCount,
+  });
+
+  final int succeededCount;
+  final int failedCount;
+  final int syncedToGalleryCount;
+}
+
 /// 照片记录、原图无损重打水印与未同步相册补推服务（严格遵守红线 1、4、6）。
 class PhotoRecordService {
   const PhotoRecordService({
@@ -183,6 +196,151 @@ class PhotoRecordService {
     );
   }
 
+  /// 批量从原图无损重打水印：
+  /// - 仅覆写非空字段（留空则保留每张照片原有值）；
+  /// - 单张失败不中断整批，回调实时进度。
+  Future<BatchRestampResult> batchRestampPhotos({
+    required List<Photo> photos,
+    Template? overrideTemplate,
+    String? projectNameOverride,
+    String? partNameOverride,
+    String? remarkOverride,
+    String? addressOverride,
+    bool syncToGallery = true,
+    bool groupByProject = false,
+    int maxLongSide = 3000,
+    int jpegQuality = 92,
+    void Function(int current, int total)? onProgress,
+  }) async {
+    if (photos.isEmpty) {
+      return const BatchRestampResult(
+        succeededCount: 0,
+        failedCount: 0,
+        syncedToGalleryCount: 0,
+      );
+    }
+
+    final fallbackTpl = overrideTemplate ??
+        await templatesDao.getDefaultTemplate() ??
+        (await templatesDao.getAllTemplates()).firstOrNull;
+
+    var succeeded = 0;
+    var failed = 0;
+    var syncedCount = 0;
+
+    final nextProject = projectNameOverride?.trim();
+    final nextPart = partNameOverride?.trim();
+    final nextRemark = remarkOverride?.trim();
+    final nextAddress = addressOverride?.trim();
+
+    for (var i = 0; i < photos.length; i++) {
+      onProgress?.call(i + 1, photos.length);
+      final photo = photos[i];
+      try {
+        final tpl = overrideTemplate ??
+            await templatesDao.getTemplateById(photo.templateId) ??
+            fallbackTpl;
+        if (tpl == null) {
+          failed += 1;
+          continue;
+        }
+        final res = await restampPhoto(
+          photo: photo,
+          template: tpl,
+          projectName: (nextProject != null && nextProject.isNotEmpty)
+              ? nextProject
+              : null,
+          partName:
+              (nextPart != null && nextPart.isNotEmpty) ? nextPart : null,
+          remark: (nextRemark != null && nextRemark.isNotEmpty)
+              ? nextRemark
+              : null,
+          address: (nextAddress != null && nextAddress.isNotEmpty)
+              ? nextAddress
+              : null,
+          syncToGallery: syncToGallery,
+          groupByProject: groupByProject,
+          maxLongSide: maxLongSide,
+          jpegQuality: jpegQuality,
+        );
+        succeeded += 1;
+        if (res.syncedToGallery) {
+          syncedCount += 1;
+        }
+      } catch (_) {
+        failed += 1;
+      }
+    }
+
+    return BatchRestampResult(
+      succeededCount: succeeded,
+      failedCount: failed,
+      syncedToGalleryCount: syncedCount,
+    );
+  }
+
+  /// 补同步单张照片到系统相册（若成品缓存被清但原图健在，自动从原图重建后同步）。
+  Future<bool> retrySyncSinglePhoto(
+    Photo photo, {
+    bool groupByProject = false,
+    int maxLongSide = 3000,
+    int jpegQuality = 92,
+  }) async {
+    try {
+      final meta = parseMetadata(photo);
+      var wmPath = photo.watermarkedPath;
+      final wmExists = wmPath.trim().isNotEmpty && await File(wmPath).exists();
+
+      if (!wmExists) {
+        if (!await File(photo.originalPath).exists()) {
+          return false;
+        }
+        final tpl = await templatesDao.getTemplateById(photo.templateId) ??
+            await templatesDao.getDefaultTemplate();
+        final config = _parseTemplateConfigSafe(
+          tpl?.configJson ?? PresetTemplates.all.first.configJson,
+        );
+        wmPath = await storageService.buildWatermarkedPhotoPath(
+          photo.projectId,
+          photo.id,
+        );
+        await composer.composeFromFile(
+          sourceImagePath: photo.originalPath,
+          outputImagePath: wmPath,
+          config: config,
+          renderContext: meta,
+          maxLongSide: maxLongSide,
+          jpegQuality: jpegQuality,
+        );
+        await photosDao.updatePhoto(
+          PhotosCompanion(
+            id: Value(photo.id),
+            watermarkedPath: Value(wmPath),
+          ),
+        );
+      }
+
+      final ok = await galleryExportService.syncWatermarkedPhotoToAlbum(
+        watermarkedFilePath: wmPath,
+        projectName: meta.projectName,
+        shootTime: meta.shootTime,
+        groupByProject: groupByProject,
+        partName: meta.partName,
+      );
+      if (ok) {
+        await photosDao.updatePhoto(
+          PhotosCompanion(
+            id: Value(photo.id),
+            syncedToGallery: const Value(true),
+          ),
+        );
+      }
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 一键补同步所有 `syncedToGallery == false` 的照片到系统相册；
   /// 若成品缓存曾被清理但无水印原图健在，自动从原图重建成品后再同步。
   Future<RetrySyncResult> retrySyncUnsyncedPhotos({
@@ -203,60 +361,15 @@ class PhotoRecordService {
     var failedCount = 0;
 
     for (final photo in unsynced) {
-      try {
-        final meta = parseMetadata(photo);
-        var wmPath = photo.watermarkedPath;
-        final wmExists = wmPath.trim().isNotEmpty && await File(wmPath).exists();
-
-        if (!wmExists) {
-          if (!await File(photo.originalPath).exists()) {
-            failedCount += 1;
-            continue;
-          }
-          final tpl = await templatesDao.getTemplateById(photo.templateId) ??
-              await templatesDao.getDefaultTemplate();
-          final config = _parseTemplateConfigSafe(
-            tpl?.configJson ?? PresetTemplates.all.first.configJson,
-          );
-          wmPath = await storageService.buildWatermarkedPhotoPath(
-            photo.projectId,
-            photo.id,
-          );
-          await composer.composeFromFile(
-            sourceImagePath: photo.originalPath,
-            outputImagePath: wmPath,
-            config: config,
-            renderContext: meta,
-            maxLongSide: maxLongSide,
-            jpegQuality: jpegQuality,
-          );
-          await photosDao.updatePhoto(
-            PhotosCompanion(
-              id: Value(photo.id),
-              watermarkedPath: Value(wmPath),
-            ),
-          );
-        }
-
-        final ok = await galleryExportService.syncWatermarkedPhotoToAlbum(
-          watermarkedFilePath: wmPath,
-          projectName: meta.projectName,
-          shootTime: meta.shootTime,
-          groupByProject: groupByProject,
-          partName: meta.partName,
-        );
-        if (ok) {
-          await photosDao.updatePhoto(
-            PhotosCompanion(
-              id: Value(photo.id),
-              syncedToGallery: const Value(true),
-            ),
-          );
-          syncedCount += 1;
-        } else {
-          failedCount += 1;
-        }
-      } catch (_) {
+      final ok = await retrySyncSinglePhoto(
+        photo,
+        groupByProject: groupByProject,
+        maxLongSide: maxLongSide,
+        jpegQuality: jpegQuality,
+      );
+      if (ok) {
+        syncedCount += 1;
+      } else {
         failedCount += 1;
       }
     }
