@@ -13,18 +13,18 @@
 - **产品名**：工程记录（历史名：工程随拍）
 - **定位**：面向工程建设、施工、监理人员的离线优先现场水印相机。核心闭环：拍照 / 相册补打 → 叠加工程水印 → 原图与成品分存 → 成品写入系统相册。
 - **平台**：Android 优先（`minSdk 24`），Dart 代码保持跨平台规范。
-- **版本**：以 `pubspec.yaml` 为准（当前 `1.0.29+30`）。
+- **版本**：以 `pubspec.yaml` 为准（当前 `1.0.40+41`）。
 
 | 能力 | 选型 | 备注 |
 |---|---|---|
 | 框架 | Flutter 3.x / Dart 3.14+ | CI 固定 Flutter 3.50.0 |
 | 状态管理 | `flutter_riverpod` | 全局单例用 `Provider` / `StreamProvider` |
-| 数据库 | `drift` + `sqlite3_flutter_libs` | 后台 isolate 打开 SQLite |
-| 相机 | `camera` + `camera_android_camerax` | `ResolutionPreset.veryHigh` |
+| 数据库 | `drift` + `sqlite3_flutter_libs` | schema v4，后台 isolate 打开 SQLite |
+| 相机 | `camera` + `camera_android_camerax` | `ResolutionPreset.max` |
 | 定位 | `geolocator` + Android 原生 Geocoder | 不使用 Google Geocoding |
-| 相册 | 原生 MediaStore + `gal` 兜底 | 成品写入 `DCIM/Camera` |
-| 图片/EXIF | `image_picker`、`exif`、纯 `dart:ui` | 合成不走 `RepaintBoundary` |
-| 其他 | `path_provider`、`path`、`uuid`、`intl`、`http`、`package_info_plus` | 无 `file_picker` / `share_plus`，分享走原生通道 |
+| 相册与分享 | 原生 MediaStore + `gal` 兜底、`share_plus` | 成品写入 `DCIM/Camera` 并保留 `DATE_TAKEN` |
+| 图片/EXIF | `image_picker`、`exif`、AndroidX `ExifInterface`、纯 `dart:ui` | 合成不走 `RepaintBoundary`，Android 回写 EXIF |
+| 其他 | `path_provider`、`path`、`uuid`、`intl`、`http`、`package_info_plus`、`crypto` | 配置文件分享/选择走原生通道，APK 更新校验 SHA-256 |
 
 > 代码统一 `import 'package:material_ui/material_ui.dart';` 获取 Material 组件；不要与 `flutter/material.dart` 混用。
 
@@ -119,28 +119,27 @@ lib/
 │       ├── engine/watermark_composer.dart     # 离屏合成
 │       └── presets/preset_templates.dart      # 4 套预置模板
 ├── features/
-│   ├── camera/                   # 相机主页、拍照/相册补打流水线
-│   ├── home/                     # 启动入口 + 静默检查更新
-│   ├── project/                  # 水印信息设置、常用部位
-│   ├── settings/                 # 配置共享、版本升级
+│   ├── camera/                   # 相机主页、提取子组件、拍照/相册补打流水线
+│   ├── home/                     # 启动入口、留存清理与静默检查更新
+│   ├── photo/                    # 拍摄记录、原图/成片对比、无损重打水印与未同步补推
+│   ├── project/                  # 水印信息设置、项目/模板管理、常用部位
+│   ├── settings/                 # 配置共享、拍摄设置、私有存储治理、版本升级
 │   └── template/                 # 模板配置器
 └── shared/                       # 升级弹窗、文件名格式化
 ```
-
-> 当前**没有** `features/photo/`。旧文档中的照片归档页、详情页、批量导出页已移除。
 
 ---
 
 ## 4. 数据层
 
-### 4.1 Schema（`schemaVersion = 3`）
+### 4.1 Schema（`schemaVersion = 4`）
 
 | 表 | 关键字段 | 说明 |
 |---|---|---|
-| `Projects` | `id` TEXT PK、`name`、`address`、`clientUnit`、`contractorUnit`、`supervisorUnit`、`manager`、`logoPath` nullable、`isCurrent`、`createdAt`、`updatedAt` | 同一时刻至多一个 `isCurrent = true`（应用层事务保证） |
-| `Photos` | `id`、`projectId` FK cascade、`partName`、`remark`、`shootTime`、`wgs84Lat/Lng`、`addressText`、`locationSource`、`orientation`、`originalPath`、`watermarkedPath`、`templateId`、`metadataJson`、`isImported` | 原图与成品路径分离；删除项目会级联删除记录 |
-| `Templates` | `id`、`name`、`schemaVersion`、`isDefault`、`isPreset`、`configJson`、`createdAt`、`updatedAt` | 预置模板不可删除，可复制后修改 |
-| `QuickParts` | `id`、`projectId` FK cascade、`partName`、`useCount`、`lastUsedAt` | 按 `useCount`、`lastUsedAt` 排序 |
+| `Projects` | `id` TEXT PK、`name`、`address`、`clientUnit`、`contractorUnit`、`supervisorUnit`、`manager`、`logoPath` nullable、`isCurrent`、`createdAt`、`updatedAt` | 同一时刻至多一个 `isCurrent = true`（事务 + 部分唯一索引保证） |
+| `Photos` | `id`、`projectId` FK cascade、`partName`、`remark`、`shootTime`、`wgs84Lat/Lng`、`addressText`、`locationSource`、`orientation`、`originalPath`、`watermarkedPath`、`templateId`、`metadataJson`、`isImported`、`syncedToGallery` | 原图与成品路径分离；含 `(project_id, shoot_time DESC)` 索引 |
+| `Templates` | `id`、`name`、`schemaVersion`、`isDefault`、`isPreset`、`configJson`、`createdAt`、`updatedAt` | 预置模板不可删除；部分唯一索引保证至多一个 `isDefault = true` |
+| `QuickParts` | `id`、`projectId` FK cascade、`partName`、`useCount`、`lastUsedAt` | 含 `(project_id, part_name)` 唯一索引与频次排序索引 |
 
 数据库文件：`EngineeringSnapshot/engineering_snapshot.sqlite`，通过 `NativeDatabase.createInBackground` 打开。
 
@@ -148,8 +147,8 @@ lib/
 
 - v1 → v2：仅把仍是旧默认值的预置模板圆角升级为 22/24/20。
 - v2 → v3：仅把仍是旧默认值的横屏 `maxWidth` 从 0.52/0.54/0.56 收窄到 0.47/0.49/0.50。
+- v3 → v4：新增 `Photos.syncedToGallery` 列，清理历史脏数据后补建 5 个查询/唯一索引。
 - `beforeOpen` 开启外键并调用 `ensurePresetTemplatesSeeded()` 幂等补种 4 套预置模板，同时为旧版工程标准款补入 `weather` 字段。
-- 迁移只改 `configJson`，没有 `ALTER TABLE`。
 
 ### 4.3 `metadataJson` 快照协议
 
@@ -357,19 +356,18 @@ main()
 
 ## 7. 页面与交互边界
 
-- **相机页**：顶部工程名/定位状态/4:3/闪光灯/前后摄/设置；中央取景 + 实时水印；悬浮常用部位条；底部相册入口/快门/水印设置。
-- **水印设置页**：工程信息、内置/相册 LOGO、天气、经纬度显示与自定义坐标、地址精简档位、常用部位管理、进入模板配置器。
-- **模板配置器**：横/竖布局切换、九宫格、缩放、最大宽度、1% 微调、字段、样式、LOGO、撤销/重做（30 步）、恢复默认。
-- **设置页**：导出文件分享、复制配置口令、从文件导入、粘贴口令导入、版本检查与关于。
+- **相机页**：顶部工程名/定位状态/4:3 或原比例/闪光灯/前后摄/设置；中央取景（可选三分九宫格）+ 实时水印；悬浮常用部位条；底部持久化缩略图（直达拍摄记录并带未同步角标）/相册入口/快门/水印设置。
+- **拍摄记录与重打页**：按当前项目/全部项目、日期、部位/备注、未同步状态筛选；多选批量转发；原图与成品对比；基于原图与固化快照无损重打水印；未同步相册照片一键补推。
+- **水印设置页**：项目切换/新建/重命名/删除、4 套预置及自定义模板切换管理、工程信息、内置/相册 LOGO、天气、经纬度显示与自定义坐标、地址精简档位、常用部位管理、进入模板配置器。
+- **模板配置器**：横/竖布局切换、九宫格、缩放、最大宽度、1% 微调、字段显隐与增删、样式、LOGO、撤销/重做（30 步）、恢复默认。
+- **设置页**：导出文件分享、复制配置口令、从文件导入、粘贴口令导入、画质/分工程相册目录/九宫格/音量键/递增编号/防篡改校时、拍摄记录入口、私有存储空间管理、版本检查与关于。
 
-**不在当前范围**（旧 V1.0 计划已裁剪）：
+**不在当前范围**：
 
-- 照片归档列表、按日期/项目浏览、详情对比、重新合成、批量导出
-- 独立项目列表/多项目管理 UI
 - 高德/腾讯 API Key 配置、数据库/模板备份恢复、调试页
 - 任意角度旋转水印
 
-如产品决定恢复，需单独立项并同步更新本文。
+如产品决定扩展，需单独立项并同步更新本文。
 
 ---
 
@@ -396,60 +394,48 @@ flutter build apk --release --target-platform android-arm64
 - `stage5_template_configurator_test.dart`：撤销栈、模板 CRUD、颜色/透明度、v2/v3 迁移
 - `config_transfer_test.dart`：配置导出/导入、口令、异常输入
 - `regression_fixes_test.dart`：历史缺陷回归（定位来源、坐标校验、EXIF、升级、共享 LOGO 等）
+- `p1_p2_fixes_test.dart`：P1/P2 回归（自适应缩字号、微调无死区、SHA-256 校验、天气 TTL、配置原子回滚、合成失败清理）
+- `p0_fixes_test.dart`：P0 回归（`accentColor` 像素生效、`TrustedTimeService` 防改表、海拔/方位角快照、`mergeFieldVisibility`、画质/留存配置、私有存储治理）
+- `photo_records_and_archive_test.dart`：拍摄记录、无损重打水印、未同步补推、安全删除、相册分目录路径清洗与新增设置项
 
 > 新增缺陷修复应优先补一条对应回归测试。
 
 ### 8.3 发布
 
-- `pubspec.yaml` 版本号形如 `1.0.29+30`。
-- 推送 `v1.0.29` tag 触发 `.github/workflows`：
-  - `flutter analyze`
+- `pubspec.yaml` 版本号形如 `1.0.39+40`。
+- 推送 `v1.0.39` tag 触发 `.github/workflows`：
+  - `flutter analyze` 与 `flutter test`
   - 构建 arm64 Release APK
   - 创建 GitHub Release
-  - 生成 `latest.json`（`version`、`tagName`、`apkUrl`、`apkFileName`、`sizeBytes`、`releaseNotes`）并推送到下载镜像
+  - 生成 `latest.json`（`version`、`tagName`、`apkUrl`、`apkFileName`、`sizeBytes`、`sha256`、`releaseNotes`）并推送到下载镜像
 - 签名 Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。
 
 ---
 
 ## 9. 已知问题与优化路线
 
-以下为当前代码审查确认、尚未完全解决的问题，按优先级排列：
+以下为当前代码审查确认的问题状态：
 
-### P0
+### 已落地（产品体验与红线 6 闭环完善）
 
-1. **水印内容超高被裁切**：`WatermarkCanvasDrawer` 用 `min(canvasHeight, ...)` 截断总高，但正文仍按原坐标绘制并被 `clipRRect` 裁掉；9 字段 + 长文本 + 大缩放时底部内容可能丢失，底板还可能铺满整张照片。需要“测量后缩字号/减行”或分页式适配。
-2. **模板编辑页锚点与拖动坐标不一致**：居中/贴边锚点会忽略 `x/y`，而编辑页用哨兵值表示锚点，拖动第一帧可能瞬移，微调在部分方向无效。应基于 `WatermarkPanelBounds` 换算实际左上角后再切换为自由坐标。
-3. **配置导入非原子**：工程、LOGO、常用部位、模板、设置分步写入，任一步失败会留下半套配置；导入前应自动备份并提供回滚。
+- **拍摄记录与原图无损重打水印**：新增 [`PhotoRecordService`](lib/features/photo/photo_record_service.dart) 与 [`PhotoRecordsPage`](lib/features/photo/photo_records_page.dart)，解锁红线 6 私有原图与 `metadataJson` 快照核心价值——支持按项目/日期/关键词检索、多选批量转发、原图/成品对比、原图无损重打水印（即使成品缓存被清也能重建）以及 `syncedToGallery == false` 照片一键补推。
+- **工程归档分目录与取景辅助**：支持可选按工程名归档至 `DCIM/工程记录/<项目名>/`（含部位语义前缀与路径穿越清洗），支持取景三分九宫格辅助线（仅取景渲染，不落盘成片）；相机页左下角持久化缩略图直达拍摄记录并展示未同步数量角标。
 
-### P1
+### 已落地（P0 业务逻辑与体验修复）
 
-4. **定位 4 秒预算未覆盖权限/系统状态调用**：`isLocationServiceEnabled`、`checkPermission`、`requestPermission` 仍是裸 await，用户不响应权限框时会超过 4 秒。
-5. **天气无持久化时间戳**：离线跨天/跨城市时可能继续显示旧天气；建议增加 `weatherFetchedAt`/坐标并按 TTL 失效。
-6. **数据库无索引/唯一约束**：`Photos.projectId`、`shootTime`、`QuickParts.projectId` 未建索引；`isCurrent`、`isDefault`、QuickParts 同名仅靠应用层事务保证。新增需升 `schemaVersion = 4` 并写迁移。
-7. **更新包无 SHA-256**：目前只校验清单 `sizeBytes`；被替换/篡改的同签名包缺少内容校验。
-8. **相册同步失败静默**：`Photos` 无同步状态字段，写入失败只返回 false，UI 无提示、无法补同步。
+1. **音量键拍照动态路由门控（P0-1）**：引入全局 `appRouteObserver`，`CameraPage` 实现 `RouteAware` + 监听 `volumeKeyShutter` 设置与生命周期，仅在相机页处于当前路由且前台恢复且开关开启时订阅 `volume_shutter`，退出/切子页/退后台自动取消订阅，释放 Android 系统音量键。
+2. **水印设置与模板管理闭环（P0-2）**：`WatermarkInfoPage` 从 `TemplateEditorPage` 返回时自动重载最新模板，`_save()` 总是读取数据库最新模板再通过 `WatermarkInfoPage.mergeFieldVisibility()` 合并显隐（绝不覆盖布局/样式修改）；实时预览即时应用未保存的 `_fieldVisible`；用户填写 `client_unit`/`manager` 时自动补齐缺失模板字段；新增 4 套预置/自定义模板切换与管理弹窗；项目切换/新建接入未保存脏检查并补齐重命名/删除；`TemplateEditorPage` 字段 Tab 支持添加/删除字段（含海拔、方位角、建设单位、负责人与固定文本）。
+3. **取景框画幅匹配（P0-3）**：`CameraPage._resolveViewfinderAspectRatio` 在「4:3」模式锁定 4:3/3:4，在「原比例」模式按相机传感器实时 `aspectRatio` 调整取景框。
+4. **半成品/文案对齐（P0-4）**：`WatermarkCanvasDrawer` 将 `style.accentColor` 应用于正文字段标签；`AppSettingsModel` 统一标准画质 `1440px` / 高清 `3000px` 常量并同步设置页文案；`LocationService` 与 Android `SensorChannelHandler`（`compass_heading` 按需启停）全链路接入 `altitude`/`heading` 并固化进 `metadataJson`；新增 `TrustedTimeService`（HTTP `Date` + `Stopwatch` 单调时钟锚定）实现真实防篡改网络校时，并同步约束相册补打。
+5. **私有目录存储治理（P0-5）**：`AppStorageService` 新增目录统计与定向清理；新增 `StorageGovernanceService` 与设置页「私有存储空间管理」卡片（统计原图/成品/备份占用、一键清理成品缓存保留原图、一键清理已同步原图跳过未同步记录、支持 0/7/30 天启动后台自动清理）。
 
-### P2
+### 已落地（P1/P2 架构与稳定性修复）
 
-9. 水印模板解析在相机页按 `configJson` 缓存，但损坏配置在拍摄端仍会失败；可统一在加载/保存时校验。
-10. 相册补打逐张读取全量字节，内存峰值为文件 2～3 倍；可改为流式/单次解码。
-11. `Photos` 单表全量查询方法仍保留，但当前无照片浏览 UI；恢复归档功能前应先补分页/索引。
-12. 时间格式每个时间字段每帧校验一次，可缓存 `DateFormat`。
-13. CI 发布工作流只执行 `flutter analyze`，尚未执行 `flutter test`；建议新增独立的 push/PR 测试工作流。
-
-### 近期已落地（本次审查修复）
-
-- 相机初始化/拍照/切摄/释放串行化，降低 controller 泄漏与后台占用摄像头风险。
-- 水印 `Paragraph` 绘制后统一 `dispose`，减少预览/拖动时的原生内存压力。
-- 相机会按 `configJson` 缓存模板解析，避免每秒重复 JSON 解码；损坏配置回退标准模板。
-- 合成阶段提前释放源图/LOGO/Picture/Codec，LOGO 解码失败降级为无 LOGO。
-- 内置企业 LOGO 跨工程共享，删除工程/切换 LOGO 时不再误删 `builtin_*.png`。
-- 水印设置页文本框监听补全，只改文字后返回也会触发“放弃修改”确认。
-- 升级包下载完成后校验大小，不完整时删除并提示重下；下载中禁止返回键关闭弹窗。
-- 配置口令限制原始/压缩/解压后大小，经纬度必须成对有效；超 3MB 自定义 LOGO 标记为“已省略”而不是静默清空。
-- EXIF GPS 分/秒范围校验，避免拼出错误坐标。
-- 定位缓存改用 fix 自身时间，粗略定位缓存按 30 秒过期。
-- 常用部位频次统计失败不再影响照片入库。
+- **分层与模块化**：`BuiltinLogoSpec`/`kBuiltinLogos` 下沉至 `core/watermark/presets/builtin_logos.dart` 消除服务层反向依赖 UI；`CameraPage` 复用 `allTemplatesProvider` 并拆出 `ZoomPresetBar` 与 `QuickPartOverlay`；`MainActivity.kt` 拆分为 6 个独立 Channel Handler（有界线程池 + 生命周期守卫 + 原生下载取消）。
+- **合成内存与 EXIF 回写**：Android 编码改用临时 RGBA 文件 + `FileChannel.map` 零 JVM 堆拷贝，大幅降低 3000px 合成内存峰值；成片 JPEG 通过 AndroidX `ExifInterface` 回写拍摄时间与 WGS-84 GPS；MediaStore 写入保留 `DATE_TAKEN`；相册补打改为单次读盘传 `preloadedSourceBytes`；合成失败自动清理孤儿原图，DB 先于相册导出提交。
+- **渲染与 UI 性能**：`WatermarkCanvasDrawer` 新增超高自适应缩字号（最多 2 轮收敛）与 `measureBounds` 纯测量接口；`TemplateEditorPage` 拖动与 1% 微调改用实测左上角坐标消除瞬移与死区；`WatermarkTemplateConfig` 缓存 `DateFormat`；`CameraPage` 1s 时钟局部下沉至 `ValueListenableBuilder`、消除 `build()` 内 `existsSync()` 并为缩略图设置 `cacheWidth: 132`；`WatermarkInfoPage` 消除 `build()` 内同步 `existsSync()` 并缓存预览模板解析。
+- **数据库 v4 与数据一致性**：升至 `schemaVersion = 4`，新增 `Photos.syncedToGallery`、查询索引与部分唯一约束（含升级前历史脏数据去重）；相册写入失败通过 SnackBar 提示用户；`ConfigTransferService.applyBundle` 改为导入前自动备份（保留 3 份）+ 单事务原子提交 + 异常完整回滚。
+- **定位、天气与更新安全**：`LocationService` 将系统定位开关与权限检查纳入 4 秒超时预算；`AppSettingsModel` 持久化 `weatherFetchedAt`/`weatherLat`/`weatherLng`（超 3 小时/跨天/跨城 >20km 自动失效）；CI 工作流新增 `flutter test`、消除 Python heredoc 插值注入、生成 APK `sha256` 并支持 `DEPLOY_KNOWN_HOSTS`；客户端更新校验 `sizeBytes` + 流式 `SHA-256`。
 
 ---
 

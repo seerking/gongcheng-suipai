@@ -11,46 +11,78 @@ import '../../core/location/weather_service.dart';
 import '../../core/storage/app_storage_service.dart';
 import '../../core/watermark/engine/watermark_preview_widget.dart';
 import '../../core/watermark/models/watermark_models.dart';
+import '../../core/watermark/presets/builtin_logos.dart';
 import '../settings/app_settings_service.dart';
 import '../template/template_editor_page.dart';
 import '../template/template_service.dart';
 import 'project_service.dart';
 import 'quick_parts_page.dart';
 
-/// 内置企业 LOGO 规格。
-class BuiltinLogoSpec {
-  const BuiltinLogoSpec({
-    required this.key,
-    required this.label,
-    required this.assetPath,
-  });
-
-  final String key;
-  final String label;
-  final String assetPath;
-}
-
-const List<BuiltinLogoSpec> kBuiltinLogos = <BuiltinLogoSpec>[
-  BuiltinLogoSpec(
-    key: 'huaruicheng',
-    label: '华睿诚',
-    assetPath: 'assets/logos/huaruicheng.png',
-  ),
-  BuiltinLogoSpec(
-    key: 'lantian',
-    label: '兰天项目管理',
-    assetPath: 'assets/logos/lantian.png',
-  ),
-  BuiltinLogoSpec(
-    key: 'shaanjian',
-    label: '陕建',
-    assetPath: 'assets/logos/shaanjian.png',
-  ),
-];
+export '../../core/watermark/presets/builtin_logos.dart'
+    show BuiltinLogoSpec, kBuiltinLogos;
 
 /// 编辑水印页：直接维护当前水印信息（内置/自选 LOGO、工程名、地点、当天天气、经纬度、参建单位、常用部位）。
 class WatermarkInfoPage extends ConsumerStatefulWidget {
   const WatermarkInfoPage({super.key});
+
+  /// 本页可直接编辑并控制显隐的标准工程字段及其默认标签。
+  static const Map<String, String> standardFieldLabels = <String, String>{
+    WatermarkFieldKey.projectName: '工程名称',
+    WatermarkFieldKey.address: '拍摄地点',
+    WatermarkFieldKey.clientUnit: '建设单位',
+    WatermarkFieldKey.contractorUnit: '施工单位',
+    WatermarkFieldKey.supervisorUnit: '监理单位',
+    WatermarkFieldKey.manager: '现场负责人',
+  };
+
+  /// 将字段显隐覆盖表安全合并到模板配置中：
+  /// 1. 保留模板原有的布局、样式、LOGO 与字段顺序；
+  /// 2. 更新已有字段的 `visible` 状态；
+  /// 3. 若用户启用了标准工程字段（如建设单位/现场负责人）而当前模板尚未包含，则自动补齐该字段。
+  static WatermarkTemplateConfig mergeFieldVisibility(
+    WatermarkTemplateConfig config,
+    Map<String, bool> overrides,
+  ) {
+    if (overrides.isEmpty) return config;
+
+    final existingKeys = <String>{};
+    final updatedFields = <WatermarkField>[];
+    for (final field in config.fields) {
+      existingKeys.add(field.fieldKey);
+      if (overrides.containsKey(field.fieldKey)) {
+        updatedFields.add(field.copyWith(visible: overrides[field.fieldKey]));
+      } else {
+        updatedFields.add(field);
+      }
+    }
+
+    final toInsert = <WatermarkField>[];
+    for (final entry in standardFieldLabels.entries) {
+      final key = entry.key;
+      if (!existingKeys.contains(key) && overrides[key] == true) {
+        toInsert.add(
+          WatermarkField(
+            fieldKey: key,
+            label: entry.value,
+            visible: true,
+          ),
+        );
+      }
+    }
+
+    if (toInsert.isNotEmpty) {
+      final remarkIndex = updatedFields.lastIndexWhere(
+        (f) => f.fieldKey == WatermarkFieldKey.remark,
+      );
+      if (remarkIndex >= 0) {
+        updatedFields.insertAll(remarkIndex, toInsert);
+      } else {
+        updatedFields.addAll(toInsert);
+      }
+    }
+
+    return config.copyWith(fields: updatedFields);
+  }
 
   @override
   ConsumerState<WatermarkInfoPage> createState() => _WatermarkInfoPageState();
@@ -68,6 +100,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
 
   Project? _activeProject;
   String? _logoPath;
+  bool _hasValidLogo = false;
   bool _clearLogo = false;
   bool _showWeather = true;
   AddressDetailLevel _addressDetailLevel = AddressDetailLevel.standard;
@@ -79,6 +112,10 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
   String _initialSnapshot = '';
   Template? _activeTemplate;
   final Map<String, bool> _fieldVisible = <String, bool>{};
+  final Set<String> _templateExistingFieldKeys = <String>{};
+  final Set<String> _explicitlyToggledFields = <String>{};
+  String? _cachedPreviewJson;
+  WatermarkTemplateConfig? _cachedPreviewConfig;
 
   @override
   void initState() {
@@ -105,6 +142,15 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
     }
   }
 
+  Future<bool> _checkLogoExists(String? path, bool cleared) async {
+    if (cleared || path == null || path.isEmpty) return false;
+    try {
+      return await File(path).exists();
+    } catch (_) {
+      return false;
+    }
+  }
+
   String _currentSnapshot() {
     final visKeys = _fieldVisible.keys.toList()..sort();
     final visStr = visKeys.map((k) => '$k:${_fieldVisible[k]}').join(',');
@@ -117,6 +163,50 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
   }
 
   bool get _isDirty => _loaded && _currentSnapshot() != _initialSnapshot;
+
+  void _applyTemplateFieldsState(Template? tpl) {
+    _activeTemplate = tpl;
+    _fieldVisible.clear();
+    _templateExistingFieldKeys.clear();
+    _explicitlyToggledFields.clear();
+    _cachedPreviewJson = null;
+    _cachedPreviewConfig = null;
+    if (tpl != null) {
+      try {
+        final cfg = WatermarkTemplateConfig.fromJsonString(tpl.configJson);
+        for (final f in cfg.fields) {
+          _fieldVisible[f.fieldKey] = f.visible;
+          _templateExistingFieldKeys.add(f.fieldKey);
+        }
+      } catch (_) {}
+    }
+    for (final key in WatermarkInfoPage.standardFieldLabels.keys) {
+      _fieldVisible.putIfAbsent(key, () => true);
+    }
+  }
+
+  Map<String, bool> _buildEffectiveVisibilityOverrides() {
+    final textByKey = <String, String>{
+      WatermarkFieldKey.projectName: _nameController.text.trim(),
+      WatermarkFieldKey.address: _addressController.text.trim(),
+      WatermarkFieldKey.clientUnit: _clientController.text.trim(),
+      WatermarkFieldKey.contractorUnit: _contractorController.text.trim(),
+      WatermarkFieldKey.supervisorUnit: _supervisorController.text.trim(),
+      WatermarkFieldKey.manager: _managerController.text.trim(),
+    };
+    final result = <String, bool>{};
+    for (final entry in _fieldVisible.entries) {
+      final key = entry.key;
+      final visible = entry.value;
+      final alreadyInTemplate = _templateExistingFieldKeys.contains(key);
+      final userToggled = _explicitlyToggledFields.contains(key);
+      final hasText = (textByKey[key] ?? '').isNotEmpty;
+      if (alreadyInTemplate || userToggled || (hasText && visible)) {
+        result[key] = visible;
+      }
+    }
+    return result;
+  }
 
   @override
   void dispose() {
@@ -145,19 +235,13 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
     final templatesDao = ref.read(templatesDaoProvider);
     final activeTpl = await templatesDao.getDefaultTemplate() ??
         (await templatesDao.getAllTemplates()).firstOrNull;
+    final logoValid = await _checkLogoExists(current?.logoPath, false);
 
     final settings = ref.read(appSettingsProvider);
     if (!mounted) return;
     setState(() {
       _activeProject = current;
-      _activeTemplate = activeTpl;
-      _fieldVisible.clear();
-      if (activeTpl != null) {
-        final cfg = WatermarkTemplateConfig.fromJsonString(activeTpl.configJson);
-        for (final f in cfg.fields) {
-          _fieldVisible[f.fieldKey] = f.visible;
-        }
-      }
+      _applyTemplateFieldsState(activeTpl);
       _nameController.text = current?.name ?? '';
       _addressController.text = current?.address ?? '';
       _clientController.text = current?.clientUnit ?? '';
@@ -165,16 +249,16 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       _supervisorController.text = current?.supervisorUnit ?? '';
       _managerController.text = current?.manager ?? '';
       _logoPath = current?.logoPath;
+      _hasValidLogo = logoValid;
+      _clearLogo = false;
       _showWeather = settings.showWeather;
       _addressDetailLevel = settings.addressDetailLevel;
       _showCoordinates = settings.showCoordinates;
       _useCustomCoords = settings.useCustomCoordinates;
-      if (settings.customLat != null) {
-        _latController.text = settings.customLat!.toStringAsFixed(6);
-      }
-      if (settings.customLng != null) {
-        _lngController.text = settings.customLng!.toStringAsFixed(6);
-      }
+      _latController.text =
+          settings.customLat != null ? settings.customLat!.toStringAsFixed(6) : '';
+      _lngController.text =
+          settings.customLng != null ? settings.customLng!.toStringAsFixed(6) : '';
       _loaded = true;
       _initialSnapshot = _currentSnapshot();
     });
@@ -189,9 +273,11 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
             bytes: byteData.buffer.asUint8List(),
             logoKey: spec.key,
           );
+      final exists = await _checkLogoExists(savedPath, false);
       if (!mounted) return;
       setState(() {
         _logoPath = savedPath;
+        _hasValidLogo = exists;
         _clearLogo = false;
       });
       ScaffoldMessenger.of(context).showSnackBar(
@@ -210,8 +296,11 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       final path =
           await ref.read(projectServiceProvider).pickLogoFromGallery();
       if (path == null || !mounted) return;
+      final exists = await _checkLogoExists(path, false);
+      if (!mounted) return;
       setState(() {
         _logoPath = path;
+        _hasValidLogo = exists;
         _clearLogo = false;
       });
     } catch (e) {
@@ -276,7 +365,12 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       if (!mounted || weather == null || weather.isEmpty) return;
       final latest = ref.read(appSettingsProvider);
       await ref.read(appSettingsProvider.notifier).updateSettings(
-            latest.copyWith(weatherText: weather),
+            latest.copyWith(
+              weatherText: weather,
+              weatherFetchedAt: DateTime.now(),
+              weatherLat: lat,
+              weatherLng: lng,
+            ),
           );
     } catch (_) {
       // 网络离线时静默保留上次缓存天气
@@ -355,30 +449,34 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
             ),
           );
 
-      if (_activeTemplate != null && _fieldVisible.isNotEmpty) {
-        final cfg = WatermarkTemplateConfig.fromJsonString(
-          _activeTemplate!.configJson,
-        );
-        final updatedFields = cfg.fields
-            .map(
-              (f) => _fieldVisible.containsKey(f.fieldKey)
-                  ? f.copyWith(visible: _fieldVisible[f.fieldKey])
-                  : f,
-            )
-            .toList();
-
-        final updatedCfg = cfg.copyWith(fields: updatedFields);
-        await ref
-            .read(templateServiceProvider)
-            .saveConfig(_activeTemplate!, updatedCfg);
-        _activeTemplate = await ref
-            .read(templatesDaoProvider)
-            .getTemplateById(_activeTemplate!.id);
+      final templatesDao = ref.read(templatesDaoProvider);
+      final latestTemplate = _activeTemplate != null
+          ? (await templatesDao.getTemplateById(_activeTemplate!.id) ??
+              await templatesDao.getDefaultTemplate())
+          : await templatesDao.getDefaultTemplate();
+      if (latestTemplate != null) {
+        final cfg =
+            WatermarkTemplateConfig.fromJsonString(latestTemplate.configJson);
+        final overrides = _buildEffectiveVisibilityOverrides();
+        final updatedCfg =
+            WatermarkInfoPage.mergeFieldVisibility(cfg, overrides);
+        if (updatedCfg.toJsonString() != latestTemplate.configJson) {
+          await ref
+              .read(templateServiceProvider)
+              .saveConfig(latestTemplate, updatedCfg);
+        }
+        final refreshed =
+            await templatesDao.getTemplateById(latestTemplate.id) ??
+                latestTemplate;
+        _applyTemplateFieldsState(refreshed);
       }
 
+      final savedLogoValid =
+          await _checkLogoExists(_activeProject?.logoPath, false);
       if (!mounted) return;
       setState(() {
         _logoPath = _activeProject?.logoPath;
+        _hasValidLogo = savedLogoValid;
         _clearLogo = false;
         _initialSnapshot = _currentSnapshot();
       });
@@ -407,29 +505,52 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
     );
   }
 
-  Future<void> _openTemplateLayoutEditor() async {
-    final templates = await ref.read(templatesDaoProvider).getAllTemplates();
-    if (templates.isEmpty || !mounted) return;
-    Template active = templates.first;
-    for (final t in templates) {
-      if (t.isDefault) {
-        active = t;
-        break;
+  Future<void> _reloadActiveTemplateAfterEditor({Template? fallback}) async {
+    final templatesDao = ref.read(templatesDaoProvider);
+    final latest = await templatesDao.getDefaultTemplate() ??
+        (fallback != null
+            ? await templatesDao.getTemplateById(fallback.id)
+            : null) ??
+        (await templatesDao.getAllTemplates()).firstOrNull;
+    if (!mounted) return;
+    final wasDirty = _isDirty;
+    setState(() {
+      _applyTemplateFieldsState(latest);
+      if (!wasDirty) {
+        _initialSnapshot = _currentSnapshot();
       }
-    }
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => TemplateEditorPage(template: active),
-      ),
-    );
+    });
   }
 
-  Future<void> _confirmDiscardAndPop() async {
+  Future<void> _openTemplateLayoutEditor([Template? target]) async {
+    final templatesDao = ref.read(templatesDaoProvider);
+    Template? active = target;
+    if (active != null) {
+      active = await templatesDao.getTemplateById(active.id) ?? active;
+    } else {
+      active = await templatesDao.getDefaultTemplate() ??
+          (await templatesDao.getAllTemplates()).firstOrNull;
+    }
+    if (active == null || !mounted) return;
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => TemplateEditorPage(template: active!),
+      ),
+    );
+    await _reloadActiveTemplateAfterEditor(fallback: active);
+  }
+
+  Future<bool> _confirmDiscardIfDirty({
+    String title = '放弃未保存的修改？',
+    String content = '当前水印设置尚未保存，继续操作将丢失未保存的修改。',
+    String confirmLabel = '放弃并继续',
+  }) async {
+    if (!_isDirty) return true;
     final discard = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('放弃未保存的修改？'),
-        content: const Text('当前水印设置尚未保存，返回将丢失本次修改。'),
+        title: Text(title),
+        content: Text(content),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -437,12 +558,20 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('放弃修改'),
+            child: Text(confirmLabel),
           ),
         ],
       ),
     );
-    if (discard == true && mounted) {
+    return discard == true;
+  }
+
+  Future<void> _confirmDiscardAndPop() async {
+    final discard = await _confirmDiscardIfDirty(
+      content: '当前水印设置尚未保存，返回将丢失本次修改。',
+      confirmLabel: '放弃修改',
+    );
+    if (discard && mounted) {
       setState(() => _initialSnapshot = _currentSnapshot());
       Navigator.of(context).pop();
     }
@@ -472,6 +601,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
           onPressed: () {
             setState(() {
               _fieldVisible[fieldKey] = !isVisible;
+              _explicitlyToggledFields.add(fieldKey);
             });
           },
         ),
@@ -487,10 +617,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
       );
     }
 
-    final hasValidLogo = !_clearLogo &&
-        _logoPath != null &&
-        _logoPath!.isNotEmpty &&
-        File(_logoPath!).existsSync();
+    final hasValidLogo = !_clearLogo && _hasValidLogo && _logoPath != null;
 
     return PopScope(
       canPop: !_isDirty,
@@ -518,6 +645,8 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
         padding: const EdgeInsets.all(16),
         children: <Widget>[
           _buildProjectSwitcherCard(),
+          const SizedBox(height: 10),
+          _buildTemplateSwitcherCard(),
           const SizedBox(height: 12),
           _buildLivePreviewCard(),
           const SizedBox(height: 12),
@@ -547,6 +676,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
                             ? Image.file(
                                 File(_logoPath!),
                                 fit: BoxFit.contain,
+                                cacheWidth: 180,
                               )
                             : const Icon(Icons.apartment, size: 30),
                       ),
@@ -573,6 +703,7 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
                                     onPressed: () {
                                       setState(() {
                                         _logoPath = null;
+                                        _hasValidLogo = false;
                                         _clearLogo = true;
                                       });
                                     },
@@ -889,10 +1020,245 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
-        subtitle: const Text('当前生效工地项目 · 点击切换或新建'),
+        subtitle: const Text('当前生效工地项目 · 点击切换、新建或管理'),
         trailing: const Icon(Icons.swap_horiz),
         onTap: _showProjectSwitcherSheet,
       ),
+    );
+  }
+
+  Widget _buildTemplateSwitcherCard() {
+    final templates =
+        ref.watch(allTemplatesProvider).asData?.value ?? const <Template>[];
+    final active = templates.cast<Template?>().firstWhere(
+          (t) => t?.isDefault == true,
+          orElse: () => _activeTemplate ?? templates.firstOrNull,
+        );
+    final label = active?.name ?? '工程标准款';
+    final tag = active?.isPreset == false ? '自定义模板' : '内置预置';
+    return Card(
+      child: ListTile(
+        leading: const Icon(Icons.dashboard_customize_outlined),
+        title: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: Text('当前水印模板（$tag）· 点击切换 4 套预置或管理自定义模板'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: _showTemplateSwitcherSheet,
+      ),
+    );
+  }
+
+  Future<void> _showTemplateSwitcherSheet() async {
+    final templates = await ref.read(templatesDaoProvider).getAllTemplates();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            ListTile(
+              title: const Text(
+                '切换与管理水印模板',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              trailing: TextButton.icon(
+                onPressed: () async {
+                  Navigator.of(ctx).pop();
+                  await _openTemplateLayoutEditor();
+                },
+                icon: const Icon(Icons.tune, size: 18),
+                label: const Text('编辑当前模板'),
+              ),
+            ),
+            const Divider(height: 1),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: templates.length,
+                itemBuilder: (_, index) {
+                  final tpl = templates[index];
+                  final isCurrent = tpl.isDefault || tpl.id == _activeTemplate?.id;
+                  return ListTile(
+                    leading: Icon(
+                      isCurrent
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_unchecked,
+                      color: isCurrent
+                          ? Theme.of(context).colorScheme.primary
+                          : null,
+                    ),
+                    title: Text(tpl.name),
+                    subtitle: Text(tpl.isPreset ? '内置预置模板' : '自定义模板'),
+                    trailing: PopupMenuButton<String>(
+                      onSelected: (action) async {
+                        Navigator.of(ctx).pop();
+                        if (action == 'edit') {
+                          await _openTemplateLayoutEditor(tpl);
+                        } else if (action == 'duplicate') {
+                          await _duplicateTemplate(tpl);
+                        } else if (action == 'rename') {
+                          await _renameCustomTemplate(tpl);
+                        } else if (action == 'delete') {
+                          await _deleteCustomTemplate(tpl);
+                        }
+                      },
+                      itemBuilder: (_) => <PopupMenuEntry<String>>[
+                        const PopupMenuItem<String>(
+                          value: 'edit',
+                          child: Text('调整布局与字段'),
+                        ),
+                        const PopupMenuItem<String>(
+                          value: 'duplicate',
+                          child: Text('复制为自定义模板'),
+                        ),
+                        if (!tpl.isPreset) ...<PopupMenuEntry<String>>[
+                          const PopupMenuItem<String>(
+                            value: 'rename',
+                            child: Text('重命名'),
+                          ),
+                          const PopupMenuItem<String>(
+                            value: 'delete',
+                            child: Text('删除模板'),
+                          ),
+                        ],
+                      ],
+                    ),
+                    onTap: () async {
+                      Navigator.of(ctx).pop();
+                      if (isCurrent) return;
+                      final ok = await _confirmDiscardIfDirty(
+                        content: '当前水印设置尚未保存，切换模板将放弃未保存的字段显隐修改。',
+                        confirmLabel: '切换模板',
+                      );
+                      if (!ok || !mounted) return;
+                      await ref.read(templateServiceProvider).setDefault(tpl.id);
+                      if (!mounted) return;
+                      final refreshed = await ref
+                          .read(templatesDaoProvider)
+                          .getTemplateById(tpl.id);
+                      if (!mounted) return;
+                      setState(() {
+                        _applyTemplateFieldsState(refreshed ?? tpl);
+                        _initialSnapshot = _currentSnapshot();
+                      });
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('已切换模板：${tpl.name}')),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _duplicateTemplate(Template source) async {
+    final ctrl = TextEditingController(text: '${source.name}（副本）');
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('复制为自定义模板'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '新模板名称',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('创建并启用'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.isEmpty || !mounted) return;
+    final svc = ref.read(templateServiceProvider);
+    final newId = await svc.duplicateTemplate(source, customName: name);
+    await svc.setDefault(newId);
+    final created = await ref.read(templatesDaoProvider).getTemplateById(newId);
+    if (!mounted) return;
+    final wasDirty = _isDirty;
+    setState(() {
+      _applyTemplateFieldsState(created);
+      if (!wasDirty) _initialSnapshot = _currentSnapshot();
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已创建并启用模板：$name')),
+    );
+  }
+
+  Future<void> _renameCustomTemplate(Template target) async {
+    final ctrl = TextEditingController(text: target.name);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('重命名模板'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '模板名称',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.isEmpty || !mounted) return;
+    await ref.read(templateServiceProvider).renameTemplate(target, name);
+    await _reloadActiveTemplateAfterEditor(fallback: target);
+  }
+
+  Future<void> _deleteCustomTemplate(Template target) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除自定义模板？'),
+        content: Text('确定删除「${target.name}」吗？此操作不会影响已拍摄的照片。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await ref.read(templateServiceProvider).deleteCustomTemplate(target);
+    await _reloadActiveTemplateAfterEditor();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已删除模板：${target.name}')),
     );
   }
 
@@ -912,9 +1278,14 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
                 style: TextStyle(fontWeight: FontWeight.w600),
               ),
               trailing: TextButton.icon(
-                onPressed: () {
+                onPressed: () async {
                   Navigator.of(ctx).pop();
-                  _createNewProject();
+                  final ok = await _confirmDiscardIfDirty(
+                    content: '当前项目有未保存的修改，新建并切换项目将丢失本次修改。',
+                    confirmLabel: '放弃并新建',
+                  );
+                  if (!ok || !mounted) return;
+                  await _createNewProject();
                 },
                 icon: const Icon(Icons.add, size: 18),
                 label: const Text('新建项目'),
@@ -945,9 +1316,34 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
                             overflow: TextOverflow.ellipsis,
                           )
                         : null,
+                    trailing: PopupMenuButton<String>(
+                      onSelected: (action) async {
+                        Navigator.of(ctx).pop();
+                        if (action == 'rename') {
+                          await _renameProject(p);
+                        } else if (action == 'delete') {
+                          await _deleteProject(p, totalCount: projects.length);
+                        }
+                      },
+                      itemBuilder: (_) => <PopupMenuEntry<String>>[
+                        const PopupMenuItem<String>(
+                          value: 'rename',
+                          child: Text('重命名项目'),
+                        ),
+                        const PopupMenuItem<String>(
+                          value: 'delete',
+                          child: Text('删除项目'),
+                        ),
+                      ],
+                    ),
                     onTap: () async {
                       Navigator.of(ctx).pop();
                       if (isCurrent) return;
+                      final ok = await _confirmDiscardIfDirty(
+                        content: '当前项目有未保存的水印修改，切换项目将丢失本次修改。',
+                        confirmLabel: '放弃并切换',
+                      );
+                      if (!ok || !mounted) return;
                       await ref
                           .read(projectServiceProvider)
                           .setCurrentProject(p.id);
@@ -961,6 +1357,129 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
           ],
         ),
       ),
+    );
+  }
+
+  Future<void> _renameProject(Project target) async {
+    final ctrl = TextEditingController(text: target.name);
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('重命名工地项目'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '工程名称',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (newName == null || newName.isEmpty || !mounted) return;
+    await ref.read(projectServiceProvider).updateProject(
+          existing: target,
+          name: newName,
+          address: target.address,
+          clientUnit: target.clientUnit,
+          contractorUnit: target.contractorUnit,
+          supervisorUnit: target.supervisorUnit,
+          manager: target.manager,
+          setAsCurrent: target.isCurrent,
+        );
+    if (!mounted) return;
+    if (target.id == _activeProject?.id) {
+      final wasDirty = _isDirty;
+      final refreshed =
+          await ref.read(projectsDaoProvider).getProjectById(target.id);
+      if (!mounted) return;
+      setState(() {
+        _activeProject = refreshed ?? _activeProject;
+        _nameController.text = newName;
+        if (!wasDirty) _initialSnapshot = _currentSnapshot();
+      });
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已重命名为：$newName')),
+    );
+  }
+
+  Future<void> _deleteProject(
+    Project target, {
+    required int totalCount,
+  }) async {
+    if (totalCount <= 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('至少需保留一个工地项目，无法删除最后一个项目')),
+      );
+      return;
+    }
+    if (target.id == _activeProject?.id) {
+      final ok = await _confirmDiscardIfDirty(
+        content: '当前项目存在未保存的修改，删除该项目将丢失这些修改。',
+        confirmLabel: '继续删除',
+      );
+      if (!ok || !mounted) return;
+    }
+
+    var deleteLocalPhotos = false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('删除工地项目？'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text('确定删除项目「${target.name}」吗？'),
+              const SizedBox(height: 8),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: deleteLocalPhotos,
+                onChanged: (v) =>
+                    setDialogState(() => deleteLocalPhotos = v ?? false),
+                title: const Text('同时删除应用私有目录中的该项目照片'),
+                subtitle: const Text('不会删除已同步到系统相册的照片'),
+              ),
+            ],
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('确认删除'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await ref.read(projectServiceProvider).deleteProject(
+          project: target,
+          deleteLocalPhotos: deleteLocalPhotos,
+        );
+    if (!mounted) return;
+    if (target.id == _activeProject?.id) {
+      await _loadInitialData();
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已删除项目：${target.name}')),
     );
   }
 
@@ -1006,12 +1525,25 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
     final templates = templatesAsync.asData?.value ?? const <Template>[];
     final activeTemplate = templates.cast<Template?>().firstWhere(
           (t) => t?.isDefault == true,
-          orElse: () => templates.isNotEmpty ? templates.first : null,
+          orElse: () => _activeTemplate ?? templates.firstOrNull,
         );
     if (activeTemplate == null) return const SizedBox.shrink();
 
-    final config =
-        WatermarkTemplateConfig.fromJsonString(activeTemplate.configJson);
+    if (activeTemplate.configJson != _cachedPreviewJson) {
+      _cachedPreviewJson = activeTemplate.configJson;
+      try {
+        _cachedPreviewConfig =
+            WatermarkTemplateConfig.fromJsonString(activeTemplate.configJson);
+      } catch (_) {
+        _cachedPreviewConfig = null;
+      }
+    }
+    final baseConfig = _cachedPreviewConfig;
+    if (baseConfig == null) return const SizedBox.shrink();
+    final config = WatermarkInfoPage.mergeFieldVisibility(
+      baseConfig,
+      _buildEffectiveVisibilityOverrides(),
+    );
     final parsedLat = double.tryParse(_latController.text.trim());
     final parsedLng = double.tryParse(_lngController.text.trim());
     final showCoords = _showCoordinates;
@@ -1027,6 +1559,8 @@ class _WatermarkInfoPageState extends ConsumerState<WatermarkInfoPage> {
           : _addressController.text.trim(),
       wgs84Lat: showCoords ? (parsedLat ?? 34.341574) : null,
       wgs84Lng: showCoords ? (parsedLng ?? 108.939770) : null,
+      altitude: 412.5,
+      heading: 68.0,
       locationSource: LocationSourceType.liveGps,
       clientUnit: _clientController.text.trim(),
       contractorUnit: _contractorController.text.trim(),

@@ -8,23 +8,26 @@ import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../app/router.dart';
 import '../../core/camera/camera_controller_manager.dart';
 import '../../core/database/app_database.dart';
 import '../../core/location/geocoding_service.dart';
 import '../../core/location/location_service.dart';
 import '../../core/location/weather_service.dart';
+import '../../core/time/trusted_time_service.dart';
 import '../../core/watermark/engine/watermark_preview_widget.dart';
 import '../../core/watermark/models/watermark_models.dart';
 import '../../core/watermark/presets/preset_templates.dart';
+import '../photo/photo_record_service.dart';
+import '../photo/photo_records_page.dart';
 import '../project/project_service.dart';
 import '../project/watermark_info_page.dart';
 import '../settings/app_settings_service.dart';
 import '../settings/settings_page.dart';
+import '../template/template_service.dart';
 import 'photo_capture_pipeline.dart';
-
-final _allTemplatesStreamProvider = StreamProvider<List<Template>>((ref) {
-  return ref.watch(templatesDaoProvider).watchAllTemplates();
-});
+import 'widgets/quick_part_overlay.dart';
+import 'widgets/zoom_preset_bar.dart';
 
 /// 工程随拍高清相机主页：
 /// - 集成 CameraX，支持 4:3 / 原比例切换、横握自动旋转水印（锁屏方向开启时亦生效）、
@@ -40,9 +43,13 @@ class CameraPage extends ConsumerStatefulWidget {
 }
 
 class _CameraPageState extends ConsumerState<CameraPage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, RouteAware {
   static const EventChannel _orientationChannel =
       EventChannel('com.seerking.gongcheng_suipai/device_orientation');
+  static const EventChannel _volumeShutterChannel =
+      EventChannel('com.seerking.gongcheng_suipai/volume_shutter');
+  static const EventChannel _compassChannel =
+      EventChannel('com.seerking.gongcheng_suipai/compass_heading');
 
   final CameraControllerManager _cameraManager = CameraControllerManager();
   final ImagePicker _imagePicker = ImagePicker();
@@ -62,6 +69,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
   Future<void> _saveQueue = Future<void>.value();
   int _pendingSaveCount = 0;
   List<String> _lastWatermarkedPaths = const [];
+  String? _latestThumbPath;
 
   /// 默认工程创建的单飞 Future，避免无项目时同时触发两次创建。
   Future<Project>? _ensuringProject;
@@ -73,8 +81,15 @@ class _CameraPageState extends ConsumerState<CameraPage>
   int _deviceQuarterTurns = 0;
   StreamSubscription<dynamic>? _orientationSub;
 
+  /// 电子罗盘方位角（0~360°），仅在当前模板启用 `heading` 字段且位于相机前台时按需订阅。
+  double? _compassHeading;
+  StreamSubscription<dynamic>? _compassSub;
+  bool _templateNeedsCompass = false;
+
+  /// 独立时钟通知器：每秒仅驱动水印层重绘，避免整个相机页 Scaffold 每秒全树 rebuild。
   Timer? _clockTimer;
-  DateTime _now = DateTime.now();
+  final ValueNotifier<DateTime> _clockNotifier =
+      ValueNotifier<DateTime>(DateTime.now());
 
   LocationResult _location = const LocationResult(
     addressText: '正在获取定位...',
@@ -93,8 +108,13 @@ class _CameraPageState extends ConsumerState<CameraPage>
   Timer? _focusRingTimer;
   double _baseZoomOnScaleStart = 1.0;
 
-  // 物理音量键拍照监听
+  // 物理音量键拍照监听（仅在「相机页位于栈顶 + App 在前台 + 设置已开启」时订阅，防止劫持系统音量键或子页面误拍）
   StreamSubscription<dynamic>? _volumeShutterSub;
+  ProviderSubscription<bool>? _volumeSettingSub;
+  ProviderSubscription<bool>? _realTimeSettingSub;
+  ModalRoute<void>? _subscribedRoute;
+  bool _isCurrentRoute = true;
+  bool _isAppResumed = true;
 
   @override
   void initState() {
@@ -103,18 +123,83 @@ class _CameraPageState extends ConsumerState<CameraPage>
     _initCamera();
     _startClock();
     _listenDeviceOrientation();
-    _listenVolumeShutter();
+    _volumeSettingSub = ref.listenManual<bool>(
+      appSettingsProvider.select((s) => s.volumeKeyShutter),
+      (_, _) => _syncVolumeShutterSubscription(),
+      fireImmediately: true,
+    );
+    _realTimeSettingSub = ref.listenManual<bool>(
+      appSettingsProvider.select((s) => s.enforceRealTime),
+      (_, enabled) {
+        if (enabled) {
+          unawaited(ref.read(trustedTimeServiceProvider).sync());
+        }
+      },
+      fireImmediately: true,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _refreshLocation(requestPermission: true);
     });
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route is ModalRoute<void> && route != _subscribedRoute) {
+      if (_subscribedRoute != null) {
+        appRouteObserver.unsubscribe(this);
+      }
+      _subscribedRoute = route;
+      appRouteObserver.subscribe(this, route);
+      _isCurrentRoute = route.isCurrent;
+      _syncVolumeShutterSubscription();
+      _syncCompassSubscription();
+    }
+  }
+
+  @override
+  void didPush() {
+    _isCurrentRoute = true;
+    _syncVolumeShutterSubscription();
+    _syncCompassSubscription();
+  }
+
+  @override
+  void didPushNext() {
+    _isCurrentRoute = false;
+    _syncVolumeShutterSubscription();
+    _syncCompassSubscription();
+  }
+
+  @override
+  void didPopNext() {
+    _isCurrentRoute = true;
+    _syncVolumeShutterSubscription();
+    _syncCompassSubscription();
+  }
+
+  @override
+  void didPop() {
+    _isCurrentRoute = false;
+    _syncVolumeShutterSubscription();
+    _syncCompassSubscription();
+  }
+
+  @override
   void dispose() {
+    if (_subscribedRoute != null) {
+      appRouteObserver.unsubscribe(this);
+      _subscribedRoute = null;
+    }
     WidgetsBinding.instance.removeObserver(this);
+    _volumeSettingSub?.close();
+    _realTimeSettingSub?.close();
     _orientationSub?.cancel();
     _volumeShutterSub?.cancel();
+    _compassSub?.cancel();
     _clockTimer?.cancel();
+    _clockNotifier.dispose();
     _focusRingTimer?.cancel();
     _shutterFlashTimer?.cancel();
     _partController.dispose();
@@ -123,20 +208,54 @@ class _CameraPageState extends ConsumerState<CameraPage>
     super.dispose();
   }
 
-  void _listenVolumeShutter() {
-    if (!Platform.isAndroid) return;
-    _volumeShutterSub =
-        const EventChannel('com.seerking.gongcheng_suipai/volume_shutter')
-            .receiveBroadcastStream()
-            .listen((_) {
-      if (!mounted) return;
-      final settings = ref.read(appSettingsProvider);
-      if (!settings.volumeKeyShutter) return;
-      final templates =
-          ref.read(_allTemplatesStreamProvider).asData?.value ??
-              const <Template>[];
-      _onCapturePressed(templates);
+  Future<void> _updateLastWatermarkedPaths(List<String> paths) async {
+    String? thumb;
+    for (var i = paths.length - 1; i >= 0; i--) {
+      final candidate = paths[i];
+      if (candidate.isNotEmpty && await File(candidate).exists()) {
+        thumb = candidate;
+        break;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _lastWatermarkedPaths = paths;
+      _latestThumbPath = thumb;
     });
+  }
+
+  void _syncVolumeShutterSubscription() {
+    if (!Platform.isAndroid) return;
+    final enabled = ref.read(appSettingsProvider).volumeKeyShutter;
+    final shouldListen = enabled && _isCurrentRoute && _isAppResumed;
+    if (shouldListen && _volumeShutterSub == null) {
+      _volumeShutterSub =
+          _volumeShutterChannel.receiveBroadcastStream().listen((_) {
+        if (!mounted || !_isCurrentRoute || !_isAppResumed) return;
+        if (!ref.read(appSettingsProvider).volumeKeyShutter) return;
+        final templates =
+            ref.read(allTemplatesProvider).asData?.value ?? const <Template>[];
+        _onCapturePressed(templates);
+      }, onError: (_) {});
+    } else if (!shouldListen && _volumeShutterSub != null) {
+      unawaited(_volumeShutterSub?.cancel());
+      _volumeShutterSub = null;
+    }
+  }
+
+  void _syncCompassSubscription() {
+    if (!Platform.isAndroid) return;
+    final shouldListen =
+        _templateNeedsCompass && _isCurrentRoute && _isAppResumed;
+    if (shouldListen && _compassSub == null) {
+      _compassSub = _compassChannel.receiveBroadcastStream().listen((event) {
+        if (!mounted || event is! num) return;
+        _compassHeading = event.toDouble();
+      }, onError: (_) {});
+    } else if (!shouldListen && _compassSub != null) {
+      unawaited(_compassSub?.cancel());
+      _compassSub = null;
+    }
   }
 
   void _listenDeviceOrientation() {
@@ -158,6 +277,9 @@ class _CameraPageState extends ConsumerState<CameraPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _isAppResumed = false;
+      _syncVolumeShutterSubscription();
+      _syncCompassSubscription();
       // 仅在真正退到后台时释放相机；inactive（权限弹窗、通知栏等）不拆相机，避免黑屏重连。
       unawaited(
         _cameraManager.releaseForBackground().then((_) {
@@ -165,20 +287,29 @@ class _CameraPageState extends ConsumerState<CameraPage>
         }).catchError((Object _) {}),
       );
     } else if (state == AppLifecycleState.resumed) {
+      _isAppResumed = true;
+      _syncVolumeShutterSubscription();
+      _syncCompassSubscription();
       _resumeCameraSafely();
       _refreshLocation(requestPermission: false);
+      if (ref.read(appSettingsProvider).enforceRealTime) {
+        unawaited(ref.read(trustedTimeServiceProvider).sync());
+      }
     }
+  }
+
+  DateTime _currentEffectiveNow() {
+    final settings = ref.read(appSettingsProvider);
+    if (settings.enforceRealTime) {
+      return ref.read(trustedTimeServiceProvider).now().time;
+    }
+    return DateTime.now();
   }
 
   void _startClock() {
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
-      // 被设置页/水印页覆盖时不刷新水印时间，返回相机页后由下一次 tick 自动追上。
-      final route = ModalRoute.of(context);
-      if (route != null && !route.isCurrent) return;
-      setState(() {
-        _now = DateTime.now();
-      });
+      if (!mounted || !_isCurrentRoute) return;
+      _clockNotifier.value = _currentEffectiveNow();
     });
   }
 
@@ -302,7 +433,12 @@ class _CameraPageState extends ConsumerState<CameraPage>
     final now = DateTime.now();
     final hasRecent = _lastWeatherFetchedAt != null &&
         now.difference(_lastWeatherFetchedAt!) < const Duration(minutes: 30);
-    if (hasRecent && settings.weatherText.trim().isNotEmpty) return;
+    final validCached = settings.effectiveWeatherText(
+      now: now,
+      currentLat: lat,
+      currentLng: lng,
+    );
+    if (hasRecent && validCached.isNotEmpty) return;
 
     _fetchingWeather = true;
     try {
@@ -312,16 +448,20 @@ class _CameraPageState extends ConsumerState<CameraPage>
           );
       if (!mounted) return;
       if (weather != null && weather.isNotEmpty) {
-        _lastWeatherFetchedAt = DateTime.now();
+        final fetchedAt = DateTime.now();
+        _lastWeatherFetchedAt = fetchedAt;
         final latest = ref.read(appSettingsProvider);
-        if (latest.weatherText != weather) {
-          await ref.read(appSettingsProvider.notifier).updateSettings(
-                latest.copyWith(weatherText: weather),
-              );
-        }
+        await ref.read(appSettingsProvider.notifier).updateSettings(
+              latest.copyWith(
+                weatherText: weather,
+                weatherFetchedAt: fetchedAt,
+                weatherLat: lat,
+                weatherLng: lng,
+              ),
+            );
       }
     } catch (_) {
-      // 网络离线时静默保留上次缓存天气，不影响拍照
+      // 网络离线时静默保留有效缓存天气，不影响拍照
     } finally {
       _fetchingWeather = false;
     }
@@ -361,22 +501,32 @@ class _CameraPageState extends ConsumerState<CameraPage>
   WatermarkRenderContext _buildPreviewContext(
     Project? project,
     AppSettingsModel settings,
+    DateTime shootTime,
   ) {
     final effectiveLocation = _resolveEffectiveLocation(project, settings);
+    final weather = settings.effectiveWeatherText(
+      now: shootTime,
+      currentLat: effectiveLocation.wgs84Lat,
+      currentLng: effectiveLocation.wgs84Lng,
+    );
     return WatermarkRenderContext(
       projectName: project?.name ?? '默认工程水印（点击顶部编辑）',
       partName: _partController.text.trim(),
       remark: _remarkController.text.trim(),
-      shootTime: _now,
+      shootTime: shootTime,
       address: effectiveLocation.addressText,
       wgs84Lat: effectiveLocation.wgs84Lat,
       wgs84Lng: effectiveLocation.wgs84Lng,
+      altitude: effectiveLocation.altitude,
+      heading: _compassHeading ?? effectiveLocation.heading,
+      timeVerified: settings.enforceRealTime &&
+          ref.read(trustedTimeServiceProvider).isSynced,
       locationSource: effectiveLocation.locationSource,
       clientUnit: project?.clientUnit ?? '',
       contractorUnit: project?.contractorUnit ?? '',
       supervisorUnit: project?.supervisorUnit ?? '',
       manager: project?.manager ?? '',
-      weather: settings.showWeather ? settings.weatherText : '',
+      weather: weather,
       logoPath: project?.logoPath,
     );
   }
@@ -397,6 +547,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
       base = LocationResult(
         wgs84Lat: _location.wgs84Lat,
         wgs84Lng: _location.wgs84Lng,
+        altitude: _location.altitude,
+        heading: _location.heading,
         addressText:
             formattedAddr.isNotEmpty ? formattedAddr : _location.addressText,
         structuredAddress: _location.structuredAddress,
@@ -409,6 +561,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
       final preset = (project?.address ?? '').trim();
       if (preset.isNotEmpty) {
         base = LocationResult(
+          altitude: _location.altitude,
+          heading: _location.heading,
           addressText: preset,
           locationSource: LocationSourceType.projectPreset,
           permissionDenied: _location.permissionDenied,
@@ -424,6 +578,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
       return LocationResult(
         wgs84Lat: null,
         wgs84Lng: null,
+        altitude: base.altitude,
+        heading: base.heading,
         addressText: base.addressText,
         structuredAddress: base.structuredAddress,
         locationSource: base.locationSource,
@@ -439,6 +595,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
       return LocationResult(
         wgs84Lat: settings.customLat,
         wgs84Lng: settings.customLng,
+        altitude: base.altitude,
+        heading: base.heading,
         addressText: base.addressText,
         structuredAddress: base.structuredAddress,
         locationSource: base.locationSource == LocationSourceType.failed
@@ -577,9 +735,17 @@ class _CameraPageState extends ConsumerState<CameraPage>
     if (captured == null) return;
 
     final sourcePath = captured.path;
-    final weatherSnapshot = settings.showWeather ? settings.weatherText : '';
-    final effectiveShootTime =
-        settings.enforceRealTime ? DateTime.now() : shootTimeSnapshot;
+    final trustedSnapshot = settings.enforceRealTime
+        ? ref.read(trustedTimeServiceProvider).now()
+        : null;
+    final effectiveShootTime = trustedSnapshot?.time ?? shootTimeSnapshot;
+    final timeVerified = trustedSnapshot?.isNetworkVerified ?? false;
+    final headingSnapshot = _compassHeading ?? finalLoc.heading;
+    final weatherSnapshot = settings.effectiveWeatherText(
+      now: effectiveShootTime,
+      currentLat: finalLoc.wgs84Lat,
+      currentLng: finalLoc.wgs84Lng,
+    );
 
     if (mounted) {
       setState(() {
@@ -609,17 +775,25 @@ class _CameraPageState extends ConsumerState<CameraPage>
           location: finalLoc,
           overrideShootTime: effectiveShootTime,
           syncToGallery: settings.autoSyncToGallery,
+          groupByProject: settings.gallerySubfolderByProject,
           targetAspectRatio: forceFourByThreeSnapshot ? (4.0 / 3.0) : null,
           desiredLandscapeQuarterTurns: desiredDeviceTurns,
           weather: weatherSnapshot,
-          maxLongSide:
-              settings.photoQualityPreset == 'standard' ? 1440 : 3000,
-          jpegQuality: settings.photoQualityPreset == 'standard' ? 82 : 92,
+          altitude: finalLoc.altitude,
+          heading: headingSnapshot,
+          timeVerified: timeVerified,
+          maxLongSide: settings.maxLongSidePx,
+          jpegQuality: settings.jpegQuality,
         );
         if (mounted) {
-          setState(() {
-            _lastWatermarkedPaths = [result.watermarkedPath];
-          });
+          await _updateLastWatermarkedPaths([result.watermarkedPath]);
+          if (mounted && settings.autoSyncToGallery && !result.syncedToGallery) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('成片已存至应用目录，但写入系统相册失败，请检查存储/相册权限'),
+              ),
+            );
+          }
         }
       } catch (e) {
         if (mounted) {
@@ -651,6 +825,7 @@ class _CameraPageState extends ConsumerState<CameraPage>
     final picked = await _imagePicker.pickMultiImage();
     if (picked.isEmpty || !mounted) return;
 
+    final currentSettings = ref.read(appSettingsProvider);
     final partCtrl = TextEditingController(text: _partController.text);
     final remarkCtrl = TextEditingController(text: _remarkController.text);
 
@@ -663,7 +838,11 @@ class _CameraPageState extends ConsumerState<CameraPage>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const Text('可直接转发到微信，或先补打水印后再转发（自动解析原图 EXIF 拍摄时间与经纬度）。'),
+              Text(
+                currentSettings.enforceRealTime
+                    ? '已开启防篡改时间校验：补打水印将强制使用当前可信校准时间，不采信原图 EXIF 时间。'
+                    : '可直接转发到微信，或先补打水印后再转发（自动解析原图 EXIF 拍摄时间与经纬度）。',
+              ),
               const SizedBox(height: 12),
               TextField(
                 controller: partCtrl,
@@ -725,8 +904,6 @@ class _CameraPageState extends ConsumerState<CameraPage>
 
     if (action != 'stamp' || !mounted) return;
 
-    if (!mounted) return;
-
     setState(() {
       _importing = true;
       _partController.text = partText;
@@ -735,6 +912,9 @@ class _CameraPageState extends ConsumerState<CameraPage>
 
     try {
       final settings = ref.read(appSettingsProvider);
+      final trustedSnapshot = settings.enforceRealTime
+          ? ref.read(trustedTimeServiceProvider).now()
+          : null;
       final batchResult =
           await ref.read(photoCapturePipelineProvider).importAndStampFromGallery(
                 pickedFiles: picked,
@@ -743,26 +923,33 @@ class _CameraPageState extends ConsumerState<CameraPage>
                 partName: partText,
                 remark: remarkText,
                 syncToGallery: settings.autoSyncToGallery,
+                groupByProject: settings.gallerySubfolderByProject,
                 addressDetailLevel: settings.addressDetailLevel,
-                maxLongSide:
-                    settings.photoQualityPreset == 'standard' ? 1440 : 3000,
-                jpegQuality:
-                    settings.photoQualityPreset == 'standard' ? 82 : 92,
+                maxLongSide: settings.maxLongSidePx,
+                jpegQuality: settings.jpegQuality,
+                forcedShootTime: trustedSnapshot?.time,
+                timeVerified: trustedSnapshot?.isNetworkVerified ?? false,
               );
       if (!mounted) return;
       if (batchResult.watermarkedPaths.isNotEmpty) {
-        setState(() {
-          _lastWatermarkedPaths = batchResult.watermarkedPaths;
-        });
+        await _updateLastWatermarkedPaths(batchResult.watermarkedPaths);
+        if (!mounted) return;
+        final unsyncedCount = settings.autoSyncToGallery
+            ? batchResult.successes.where((r) => !r.syncedToGallery).length
+            : 0;
+        final syncHint = unsyncedCount > 0
+            ? '\n注意：其中 $unsyncedCount 张写入系统相册失败，请检查存储/相册权限。'
+            : '';
         await showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
             title: const Text('相册补打完成'),
             content: Text(
-              batchResult.failureCount == 0
-                  ? '成功合成 ${batchResult.successCount} 张水印照片并已归档。'
-                  : '成功 ${batchResult.successCount} 张，失败 ${batchResult.failureCount} 张'
-                      '（${batchResult.failures.map((f) => f.fileName).join('、')}）。',
+              (batchResult.failureCount == 0
+                      ? '成功合成 ${batchResult.successCount} 张水印照片并已归档。'
+                      : '成功 ${batchResult.successCount} 张，失败 ${batchResult.failureCount} 张'
+                          '（${batchResult.failures.map((f) => f.fileName).join('、')}）。') +
+                  syncHint,
             ),
             actions: <Widget>[
               TextButton(
@@ -803,10 +990,18 @@ class _CameraPageState extends ConsumerState<CameraPage>
     }
   }
 
+  Future<List<String>> _resolveExistingLastPaths() async {
+    final valid = <String>[];
+    for (final path in _lastWatermarkedPaths) {
+      if (path.isNotEmpty && await File(path).exists()) {
+        valid.add(path);
+      }
+    }
+    return valid;
+  }
+
   Future<void> _shareLastPhotos() async {
-    final validPaths = _lastWatermarkedPaths
-        .where((path) => path.isNotEmpty && File(path).existsSync())
-        .toList();
+    final validPaths = await _resolveExistingLastPaths();
     if (validPaths.isEmpty) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -829,50 +1024,10 @@ class _CameraPageState extends ConsumerState<CameraPage>
     }
   }
 
-  Future<void> _showLastPhotoPreview() async {
-    final validPaths = _lastWatermarkedPaths
-        .where((path) => path.isNotEmpty && File(path).existsSync())
-        .toList();
-    if (validPaths.isEmpty || !mounted) return;
-    final latestPath = validPaths.last;
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: Colors.black,
-        insetPadding: const EdgeInsets.all(12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: ClipRRect(
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
-                child: InteractiveViewer(
-                  child: Image.file(File(latestPath), fit: BoxFit.contain),
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  TextButton(
-                    onPressed: () => Navigator.of(ctx).pop(),
-                    child: const Text('关闭', style: TextStyle(color: Colors.white70)),
-                  ),
-                  FilledButton.icon(
-                    onPressed: () {
-                      Navigator.of(ctx).pop();
-                      _shareLastPhotos();
-                    },
-                    icon: const Icon(Icons.share, size: 18),
-                    label: const Text('转发分享'),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
+  Future<void> _openPhotoRecordsPage(String? projectId) {
+    return Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => PhotoRecordsPage(initialProjectId: projectId),
       ),
     );
   }
@@ -936,11 +1091,26 @@ class _CameraPageState extends ConsumerState<CameraPage>
     );
   }
 
+  double _resolveViewfinderAspectRatio(bool uiIsLandscape) {
+    if (_forceFourByThree) {
+      return uiIsLandscape ? (4.0 / 3.0) : (3.0 / 4.0);
+    }
+    final ctrl = _cameraManager.controller;
+    if (ctrl != null && ctrl.value.isInitialized) {
+      final sensorRatio = ctrl.value.aspectRatio;
+      if (sensorRatio.isFinite && sensorRatio > 0) {
+        final effective = uiIsLandscape ? sensorRatio : (1.0 / sensorRatio);
+        return effective.clamp(0.45, 2.4);
+      }
+    }
+    return uiIsLandscape ? (4.0 / 3.0) : (3.0 / 4.0);
+  }
+
   @override
   Widget build(BuildContext context) {
     final currentProject = ref.watch(currentProjectProvider).asData?.value;
     final templates =
-        ref.watch(_allTemplatesStreamProvider).asData?.value ?? const <Template>[];
+        ref.watch(allTemplatesProvider).asData?.value ?? const <Template>[];
     final activeTemplate = _resolveActiveTemplate(templates);
     final quickParts = currentProject == null
         ? const <QuickPart>[]
@@ -948,13 +1118,34 @@ class _CameraPageState extends ConsumerState<CameraPage>
             const <QuickPart>[]);
 
     final settings = ref.watch(appSettingsProvider);
+    final allPhotos =
+        ref.watch(allPhotosProvider).asData?.value ?? const <Photo>[];
+    final latestDbPhoto = allPhotos.firstOrNull;
+    final dbThumbPath = latestDbPhoto == null
+        ? null
+        : (latestDbPhoto.watermarkedPath.trim().isNotEmpty
+            ? latestDbPhoto.watermarkedPath
+            : latestDbPhoto.originalPath);
+    final effectiveThumbPath = _latestThumbPath ?? dbThumbPath;
+    final unsyncedPhotoCount =
+        allPhotos.where((p) => !p.syncedToGallery).length;
     final effectiveLoc = _resolveEffectiveLocation(currentProject, settings);
-    final previewContext = _buildPreviewContext(currentProject, settings);
     final activeConfig = _resolveActiveConfig(activeTemplate);
+
+    final needsCompass = activeConfig?.fields.any(
+          (f) => f.visible && f.fieldKey == WatermarkFieldKey.heading,
+        ) ??
+        false;
+    if (needsCompass != _templateNeedsCompass) {
+      _templateNeedsCompass = needsCompass;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncCompassSubscription();
+      });
+    }
 
     final uiIsLandscape =
         MediaQuery.of(context).orientation == Orientation.landscape;
-    final viewfinderAspectRatio = uiIsLandscape ? (4.0 / 3.0) : (3.0 / 4.0);
+    final viewfinderAspectRatio = _resolveViewfinderAspectRatio(uiIsLandscape);
     // 锁屏方向开启时，若用户物理横握或倒置手机，自动旋转水印预览并切换布局
     final previewWatermarkQuarterTurns =
         uiIsLandscape ? 0 : _deviceQuarterTurns;
@@ -1160,7 +1351,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
                       aspectRatio: viewfinderAspectRatio,
                       child: _buildCameraViewfinder(
                         activeConfig: activeConfig,
-                        previewContext: previewContext,
+                        currentProject: currentProject,
+                        settings: settings,
                         watermarkQuarterTurns: previewWatermarkQuarterTurns,
                       ),
                     ),
@@ -1171,7 +1363,22 @@ class _CameraPageState extends ConsumerState<CameraPage>
                     left: 12,
                     right: 12,
                     bottom: 10,
-                    child: _buildQuickPartOverlay(quickParts),
+                    child: QuickPartOverlay(
+                      expanded: _quickBarExpanded,
+                      partController: _partController,
+                      remarkController: _remarkController,
+                      quickParts: quickParts,
+                      shareableCount: _lastWatermarkedPaths.length,
+                      onToggleExpanded: (expanded) =>
+                          setState(() => _quickBarExpanded = expanded),
+                      onTextChanged: () => setState(() {}),
+                      onSelectQuickPart: (partName) {
+                        setState(() {
+                          _partController.text = partName;
+                        });
+                      },
+                      onSharePressed: _shareLastPhotos,
+                    ),
                   ),
                 ],
               ),
@@ -1186,36 +1393,83 @@ class _CameraPageState extends ConsumerState<CameraPage>
                 children: <Widget>[
                   if (_cameraManager.isReady &&
                       _cameraManager.maxZoom > _cameraManager.minZoom + 0.1) ...<Widget>[
-                    _buildZoomPresetBar(),
+                    ZoomPresetBar(
+                      minZoom: _cameraManager.minZoom,
+                      maxZoom: _cameraManager.maxZoom,
+                      currentZoom: _cameraManager.currentZoom,
+                      onSelectZoom: (zoom) async {
+                        await _cameraManager.setZoomLevel(zoom);
+                        if (mounted) setState(() {});
+                      },
+                    ),
                     const SizedBox(height: 16),
                   ],
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: <Widget>[
-                      // 左侧：最近成片缩略图（若有）+ 相册选图胶囊按钮
+                      // 左侧：最近成片缩略图（点进拍摄记录/无损重打）+ 相册选图胶囊按钮
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
-                          if (_lastWatermarkedPaths.isNotEmpty &&
-                              File(_lastWatermarkedPaths.last).existsSync()) ...[
+                          if (effectiveThumbPath != null) ...[
                             GestureDetector(
-                              onTap: _showLastPhotoPreview,
-                              child: Container(
-                                width: 44,
-                                height: 44,
-                                margin: const EdgeInsets.only(right: 8),
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.6),
-                                    width: 1.5,
+                              onTap: () =>
+                                  _openPhotoRecordsPage(currentProject?.id),
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                children: <Widget>[
+                                  Container(
+                                    width: 44,
+                                    height: 44,
+                                    margin: const EdgeInsets.only(right: 8),
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color:
+                                            Colors.white.withValues(alpha: 0.6),
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: Image.file(
+                                      File(effectiveThumbPath),
+                                      fit: BoxFit.cover,
+                                      cacheWidth: 132,
+                                      filterQuality: FilterQuality.medium,
+                                      errorBuilder: (_, _, _) => const Icon(
+                                        Icons.photo_library_outlined,
+                                        color: Colors.white54,
+                                        size: 20,
+                                      ),
+                                    ),
                                   ),
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: Image.file(
-                                  File(_lastWatermarkedPaths.last),
-                                  fit: BoxFit.cover,
-                                ),
+                                  if (unsyncedPhotoCount > 0)
+                                    Positioned(
+                                      top: -3,
+                                      right: 4,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                          vertical: 1,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: Colors.orange.shade800,
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                        ),
+                                        child: Text(
+                                          unsyncedPhotoCount > 9
+                                              ? '9+'
+                                              : '$unsyncedPhotoCount',
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
                           ],
@@ -1344,7 +1598,8 @@ class _CameraPageState extends ConsumerState<CameraPage>
 
   Widget _buildCameraViewfinder({
     required WatermarkTemplateConfig? activeConfig,
-    required WatermarkRenderContext previewContext,
+    required Project? currentProject,
+    required AppSettingsModel settings,
     required int watermarkQuarterTurns,
   }) {
     return LayoutBuilder(
@@ -1420,14 +1675,29 @@ class _CameraPageState extends ConsumerState<CameraPage>
                   ),
                 ),
 
-              // 实时水印层：随手机物理横握方向自动旋转并切换横屏布局
+              // 取景三分九宫格辅助线（仅取景显示，绝不写入成片）
+              if (settings.showGridLines)
+                const IgnorePointer(
+                  child: CustomPaint(
+                    painter: _CameraGridPainter(),
+                  ),
+                ),
+
+              // 实时水印层：仅由 _clockNotifier 局部每秒驱动重绘，不触发整页 Scaffold rebuild
               if (activeConfig != null)
                 IgnorePointer(
                   child: RotatedBox(
                     quarterTurns: watermarkQuarterTurns,
-                    child: WatermarkPreviewWidget(
-                      config: activeConfig,
-                      renderContext: previewContext,
+                    child: ValueListenableBuilder<DateTime>(
+                      valueListenable: _clockNotifier,
+                      builder: (_, now, _) => WatermarkPreviewWidget(
+                        config: activeConfig,
+                        renderContext: _buildPreviewContext(
+                          currentProject,
+                          settings,
+                          now,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -1530,366 +1800,24 @@ class _CameraPageState extends ConsumerState<CameraPage>
       },
     );
   }
+}
 
-  List<double> _computeZoomPresets() {
-    final minZ = _cameraManager.minZoom;
-    final maxZ = _cameraManager.maxZoom;
-    final presets = <double>[];
+class _CameraGridPainter extends CustomPainter {
+  const _CameraGridPainter();
 
-    if (minZ <= 0.85) {
-      presets.add(double.parse(minZ.toStringAsFixed(1)));
-    }
-    for (final candidate in const <double>[1.0, 2.0, 3.0, 5.0]) {
-      if (candidate >= minZ - 0.05 && candidate <= maxZ + 0.05) {
-        final clamped = candidate.clamp(minZ, maxZ);
-        if (presets.every((p) => (p - clamped).abs() >= 0.2)) {
-          presets.add(clamped);
-        }
-      }
-    }
-    if (presets.isEmpty) {
-      presets.add(minZ);
-    }
-    return presets;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.35)
+      ..strokeWidth = 0.8;
+    final dx = size.width / 3;
+    final dy = size.height / 3;
+    canvas.drawLine(Offset(dx, 0), Offset(dx, size.height), paint);
+    canvas.drawLine(Offset(dx * 2, 0), Offset(dx * 2, size.height), paint);
+    canvas.drawLine(Offset(0, dy), Offset(size.width, dy), paint);
+    canvas.drawLine(Offset(0, dy * 2), Offset(size.width, dy * 2), paint);
   }
 
-  String _formatZoomLabel(double zoom, bool isSelected) {
-    final display = isSelected ? _cameraManager.currentZoom : zoom;
-    if ((display - display.round()).abs() < 0.05) {
-      return '${display.round()}x';
-    }
-    return '${display.toStringAsFixed(1)}x';
-  }
-
-  Widget _buildZoomPresetBar() {
-    final presets = _computeZoomPresets();
-    final current = _cameraManager.currentZoom;
-
-    // 找出距离当前倍率最近的预设按钮作为高亮项
-    var activeIndex = 0;
-    var bestDiff = double.infinity;
-    for (var i = 0; i < presets.length; i++) {
-      final diff = (presets[i] - current).abs();
-      if (diff < bestDiff) {
-        bestDiff = diff;
-        activeIndex = i;
-      }
-    }
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        for (var i = 0; i < presets.length; i++)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: GestureDetector(
-              onTap: () async {
-                await _cameraManager.setZoomLevel(presets[i]);
-                if (mounted) setState(() {});
-              },
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 140),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 13,
-                  vertical: 6,
-                ),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(18),
-                  color: i == activeIndex
-                      ? Colors.white.withValues(alpha: 0.12)
-                      : Colors.white.withValues(alpha: 0.03),
-                  border: Border.all(
-                    color: i == activeIndex
-                        ? Colors.white.withValues(alpha: 0.42)
-                        : Colors.white.withValues(alpha: 0.14),
-                  ),
-                ),
-                child: Text(
-                  _formatZoomLabel(presets[i], i == activeIndex),
-                  style: TextStyle(
-                    color: i == activeIndex
-                        ? Colors.white
-                        : Colors.white.withValues(alpha: 0.52),
-                    fontSize: 13,
-                    fontWeight:
-                        i == activeIndex ? FontWeight.w600 : FontWeight.w400,
-                  ),
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _buildQuickPartOverlay(List<QuickPart> quickParts) {
-    if (!_quickBarExpanded) {
-      final summary = _partController.text.trim().isEmpty
-          ? '点击填写施工部位 / 备注（支持高频快选）'
-          : '部位：${_partController.text.trim()}'
-              '${_remarkController.text.trim().isEmpty ? "" : " · ${_remarkController.text.trim()}"}';
-      return Row(
-        children: <Widget>[
-          Flexible(
-            child: InkWell(
-              borderRadius: BorderRadius.circular(20),
-              onTap: () => setState(() => _quickBarExpanded = true),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.68),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: Colors.white24),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    const Icon(
-                      Icons.edit_note,
-                      color: Colors.amberAccent,
-                      size: 18,
-                    ),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        summary,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    const Icon(
-                      Icons.expand_less,
-                      color: Colors.white70,
-                      size: 18,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Tooltip(
-            message: _lastWatermarkedPaths.isEmpty
-                ? '拍完或导入照片后可转发到微信'
-                : '转发最近 ${_lastWatermarkedPaths.length} 张水印照片到微信',
-            child: InkWell(
-              onTap: _lastWatermarkedPaths.isEmpty ? null : _shareLastPhotos,
-              borderRadius: BorderRadius.circular(20),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: _lastWatermarkedPaths.isEmpty
-                      ? Colors.black.withValues(alpha: 0.5)
-                      : Colors.green.withValues(alpha: 0.35),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: _lastWatermarkedPaths.isEmpty
-                        ? Colors.white24
-                        : Colors.greenAccent,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Icon(
-                      Icons.share,
-                      size: 16,
-                      color: _lastWatermarkedPaths.isEmpty
-                          ? Colors.white38
-                          : Colors.greenAccent,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      _lastWatermarkedPaths.length > 1
-                          ? '转发(${_lastWatermarkedPaths.length})'
-                          : '转发',
-                      style: TextStyle(
-                        color: _lastWatermarkedPaths.isEmpty
-                            ? Colors.white38
-                            : Colors.greenAccent,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.82),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.white24),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              const Text(
-                '施工部位与现场备注',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const Spacer(),
-              IconButton(
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(),
-                icon: const Icon(Icons.expand_more, color: Colors.white70),
-                onPressed: () => setState(() => _quickBarExpanded = false),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: TextField(
-                  controller: _partController,
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
-                  decoration: const InputDecoration(
-                    hintText: '施工部位（如 1#楼一层剪力墙）',
-                    hintStyle: TextStyle(color: Colors.white54, fontSize: 12),
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderSide: BorderSide(color: Colors.white30),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderSide: BorderSide(color: Colors.amberAccent),
-                    ),
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Tooltip(
-                message: _lastWatermarkedPaths.isEmpty
-                    ? '拍完或导入照片后可转发到微信'
-                    : '转发最近 ${_lastWatermarkedPaths.length} 张水印照片到微信',
-                child: InkWell(
-                  onTap: _lastWatermarkedPaths.isEmpty ? null : _shareLastPhotos,
-                  borderRadius: BorderRadius.circular(6),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _lastWatermarkedPaths.isEmpty
-                          ? Colors.white10
-                          : Colors.green.withValues(alpha: 0.25),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: _lastWatermarkedPaths.isEmpty
-                            ? Colors.white24
-                            : Colors.greenAccent,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Icon(
-                          Icons.share,
-                          size: 16,
-                          color: _lastWatermarkedPaths.isEmpty
-                              ? Colors.white38
-                              : Colors.greenAccent,
-                        ),
-                        if (_lastWatermarkedPaths.length > 1) ...[
-                          const SizedBox(width: 3),
-                          Text(
-                            '${_lastWatermarkedPaths.length}',
-                            style: const TextStyle(
-                              color: Colors.greenAccent,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: TextField(
-                  controller: _remarkController,
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
-                  decoration: const InputDecoration(
-                    hintText: '现场备注（可选）',
-                    hintStyle: TextStyle(color: Colors.white54, fontSize: 12),
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderSide: BorderSide(color: Colors.white30),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderSide: BorderSide(color: Colors.amberAccent),
-                    ),
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-            ],
-          ),
-          if (quickParts.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 8),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: <Widget>[
-                  for (final part in quickParts)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ActionChip(
-                        visualDensity: VisualDensity.compact,
-                        label: Text(
-                          part.partName,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        onPressed: () {
-                          setState(() {
-                            _partController.text = part.partName;
-                          });
-                        },
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
+  @override
+  bool shouldRepaint(covariant _CameraGridPainter oldDelegate) => false;
 }

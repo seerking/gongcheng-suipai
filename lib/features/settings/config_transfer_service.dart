@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -14,10 +15,10 @@ import '../../core/database/daos/templates_dao.dart';
 import '../../core/location/geocoding_service.dart';
 import '../../core/storage/app_storage_service.dart';
 import '../../core/watermark/models/watermark_models.dart';
+import '../../core/watermark/presets/builtin_logos.dart';
 import '../../core/watermark/presets/preset_templates.dart';
 import '../../shared/formatters.dart';
 import '../project/project_service.dart';
-import '../project/watermark_info_page.dart' show BuiltinLogoSpec, kBuiltinLogos;
 import '../template/template_service.dart';
 import 'app_settings_service.dart';
 
@@ -499,7 +500,7 @@ class ConfigTransferService {
     return _channel.invokeMethod<String>('pickConfigFile');
   }
 
-  /// 将导入的配置包完整应用到当前设备（不删除任何历史照片）。
+  /// 将导入的配置包原子化应用到当前设备（导入前自动备份，任一步失败自动回滚，绝不删除历史照片）。
   Future<void> applyBundle({
     required ConfigTransferBundle bundle,
     required AppSettingsModel currentSettings,
@@ -509,18 +510,47 @@ class ConfigTransferService {
     final loadAsset = assetLoader ??
         (String path) async => (await rootBundle.load(path)).buffer.asUint8List();
 
-    // 1. 获取或准备当前工程记录
+    // 0. 导入前自动备份当前配置（保留最近 3 份，失败不阻断正常导入）。
+    try {
+      await _writeAutoBackupBeforeImport(
+        settings: currentSettings,
+        assetLoader: loadAsset,
+      );
+    } catch (_) {}
+
+    // 1. 捕获导入前快照，用于异常回滚。
     var existingProject = await projectsDao.getCurrentProject();
     if (existingProject == null) {
       final all = await projectsDao.getAllProjects();
       if (all.isNotEmpty) existingProject = all.first;
     }
+    final previousQuickParts = existingProject != null
+        ? await quickPartsDao.getByProject(existingProject.id)
+        : const <QuickPart>[];
 
-    // 2. 还原 LOGO（内置企业 LOGO / 自定义相册 LOGO / 保留 / 清除）
-    String? tempRestoredLogoPath;
-    String? logoPathForSave;
+    final templates = await templatesDao.getAllTemplates();
+    Template? activeTemplate;
+    for (final t in templates) {
+      if (t.isDefault) {
+        activeTemplate = t;
+        break;
+      }
+    }
+    activeTemplate ??= templates.isNotEmpty ? templates.first : null;
+
+    // 校验模板时间格式，提前拦截异常，避免进入写库阶段。
+    for (final field in bundle.templateConfig.fields) {
+      if (field.fieldKey == WatermarkFieldKey.shootTime &&
+          !WatermarkTemplateConfig.isValidTimeFormat(field.timeFormat)) {
+        throw FormatException('时间格式无效：${field.timeFormat}');
+      }
+    }
+
+    // 2. 准备目标 LOGO 文件（仅先落盘新文件，全部提交成功后再删旧文件，失败则删除新文件）。
+    final targetProjectId = existingProject?.id ?? _uuid.v4();
+    String? newlyCreatedLogoPath;
+    String? nextLogoPath = existingProject?.logoPath;
     var clearLogo = false;
-    final targetProjectId = existingProject?.id ?? 'imported';
 
     if (bundle.builtinLogoKey != null && bundle.builtinLogoKey!.isNotEmpty) {
       BuiltinLogoSpec? matchedSpec;
@@ -532,7 +562,7 @@ class ConfigTransferService {
       }
       if (matchedSpec != null) {
         final bytes = await loadAsset(matchedSpec.assetPath);
-        logoPathForSave = await storageService.saveLogoBytesToPrivateDir(
+        nextLogoPath = await storageService.saveLogoBytesToPrivateDir(
           bytes: bytes,
           logoKey: matchedSpec.key,
         );
@@ -540,93 +570,179 @@ class ConfigTransferService {
     } else if (bundle.customLogoBase64 != null &&
         bundle.customLogoBase64!.isNotEmpty) {
       final bytes = base64Decode(bundle.customLogoBase64!);
-      tempRestoredLogoPath = await storageService.saveImportedLogoBytes(
+      newlyCreatedLogoPath = await storageService.saveImportedLogoBytes(
         bytes: bytes,
         projectId: targetProjectId,
         fileExt: bundle.customLogoExt ?? '.png',
       );
-      logoPathForSave = tempRestoredLogoPath;
+      nextLogoPath = newlyCreatedLogoPath;
     } else if (bundle.customLogoOmitted) {
-      // 口令不含自定义相册大图时保留接收方现有 LOGO
-      logoPathForSave = existingProject?.logoPath;
+      nextLogoPath = existingProject?.logoPath;
     } else {
       clearLogo = true;
+      nextLogoPath = null;
     }
 
-    // 3. 更新或新建当前工程信息
+    final prevProject = existingProject;
+    final prevTemplate = activeTemplate;
     final finalProjectName = bundle.projectName.trim().isEmpty
         ? '默认工程水印'
         : bundle.projectName.trim();
-    String activeProjectId;
+    final now = DateTime.now();
+
+    // 3. 在单个数据库事务内原子更新：工程信息、常用施工部位、默认模板配置。
+    var dbCommitted = false;
     try {
-      if (existingProject == null) {
-        activeProjectId = await projectService.createProject(
-          name: finalProjectName,
-          address: bundle.address,
-          clientUnit: bundle.clientUnit,
-          contractorUnit: bundle.contractorUnit,
-          supervisorUnit: bundle.supervisorUnit,
-          manager: bundle.manager,
-          sourceLogoPath: clearLogo ? null : logoPathForSave,
-          setAsCurrent: true,
+      await projectsDao.attachedDatabase.transaction(() async {
+        if (prevProject == null) {
+          await projectsDao.insertProject(
+            ProjectsCompanion.insert(
+              id: targetProjectId,
+              name: finalProjectName,
+              address: Value(bundle.address.trim()),
+              clientUnit: Value(bundle.clientUnit.trim()),
+              contractorUnit: Value(bundle.contractorUnit.trim()),
+              supervisorUnit: Value(bundle.supervisorUnit.trim()),
+              manager: Value(bundle.manager.trim()),
+              logoPath: Value(nextLogoPath),
+              isCurrent: const Value(true),
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+        } else {
+          await projectsDao.updateProject(
+            ProjectsCompanion(
+              id: Value(prevProject.id),
+              name: Value(finalProjectName),
+              address: Value(bundle.address.trim()),
+              clientUnit: Value(bundle.clientUnit.trim()),
+              contractorUnit: Value(bundle.contractorUnit.trim()),
+              supervisorUnit: Value(bundle.supervisorUnit.trim()),
+              manager: Value(bundle.manager.trim()),
+              logoPath: Value(nextLogoPath),
+              isCurrent: const Value(true),
+              updatedAt: Value(now),
+            ),
+          );
+        }
+
+        await quickPartsDao.replaceForProject(
+          projectId: targetProjectId,
+          partNames: bundle.quickParts,
+          idGenerator: _uuid.v4,
         );
-      } else {
-        await projectService.updateProject(
-          existing: existingProject,
-          name: finalProjectName,
-          address: bundle.address,
-          clientUnit: bundle.clientUnit,
-          contractorUnit: bundle.contractorUnit,
-          supervisorUnit: bundle.supervisorUnit,
-          manager: bundle.manager,
-          newSourceLogoPath: clearLogo ? null : logoPathForSave,
-          clearLogo: clearLogo,
-          setAsCurrent: true,
-        );
-        activeProjectId = existingProject.id;
+
+        if (prevTemplate != null) {
+          await templatesDao.updateTemplate(
+            TemplatesCompanion(
+              id: Value(prevTemplate.id),
+              schemaVersion: Value(bundle.templateConfig.schemaVersion),
+              configJson: Value(bundle.templateConfig.toJsonString()),
+              updatedAt: Value(now),
+            ),
+          );
+        }
+      });
+      dbCommitted = true;
+
+      // 4. 同步天气显示、地址精简度与经纬度偏好（保留本机相册自动同步开关）。
+      await saveSettings(
+        currentSettings.copyWith(
+          showWeather: bundle.showWeather,
+          addressDetailLevel: bundle.addressDetailLevel,
+          showCoordinates: bundle.showCoordinates,
+          useCustomCoordinates: bundle.useCustomCoordinates,
+          customLat: bundle.customLat,
+          customLng: bundle.customLng,
+          clearCustomCoords: !bundle.useCustomCoordinates ||
+              bundle.customLat == null ||
+              bundle.customLng == null,
+        ),
+      );
+    } catch (_) {
+      // 异常回滚：清理本次新建 LOGO，并在 DB 已提交但设置保存失败时恢复原数据库快照。
+      if (newlyCreatedLogoPath != null) {
+        await storageService.deleteLogoFileIfExists(newlyCreatedLogoPath);
       }
-    } finally {
-      // ProjectService 已将自定义 LOGO 拷贝为正式文件，清理中转文件避免孤儿文件堆积
-      if (tempRestoredLogoPath != null) {
-        await storageService.deleteLogoFileIfExists(tempRestoredLogoPath);
+      if (dbCommitted) {
+        try {
+          await projectsDao.attachedDatabase.transaction(() async {
+            if (prevProject == null) {
+              await projectsDao.deleteProjectById(targetProjectId);
+            } else {
+              await projectsDao.updateProject(
+                ProjectsCompanion(
+                  id: Value(prevProject.id),
+                  name: Value(prevProject.name),
+                  address: Value(prevProject.address),
+                  clientUnit: Value(prevProject.clientUnit),
+                  contractorUnit: Value(prevProject.contractorUnit),
+                  supervisorUnit: Value(prevProject.supervisorUnit),
+                  manager: Value(prevProject.manager),
+                  logoPath: Value(prevProject.logoPath),
+                  isCurrent: Value(prevProject.isCurrent),
+                  updatedAt: Value(prevProject.updatedAt),
+                ),
+              );
+              await quickPartsDao.replaceForProject(
+                projectId: prevProject.id,
+                partNames: previousQuickParts
+                    .map((e) => e.partName)
+                    .toList(growable: false),
+                idGenerator: _uuid.v4,
+              );
+            }
+            if (prevTemplate != null) {
+              await templatesDao.updateTemplate(
+                TemplatesCompanion(
+                  id: Value(prevTemplate.id),
+                  schemaVersion: Value(prevTemplate.schemaVersion),
+                  configJson: Value(prevTemplate.configJson),
+                  updatedAt: Value(prevTemplate.updatedAt),
+                ),
+              );
+            }
+          });
+        } catch (_) {}
       }
+      rethrow;
     }
 
-    // 4. 同步常用施工部位快捷词（含空列表清空旧词）
-    await quickPartsDao.replaceForProject(
-      projectId: activeProjectId,
-      partNames: bundle.quickParts,
-      idGenerator: _uuid.v4,
+    // 5. 全部提交成功后，再安全清理已被替换或清除的旧自定义 LOGO（内置 LOGO 自动受保护）。
+    final oldLogoPath = prevProject?.logoPath;
+    if (oldLogoPath != null &&
+        (clearLogo || (nextLogoPath != null && nextLogoPath != oldLogoPath))) {
+      await storageService.deleteLogoFileIfExists(oldLogoPath);
+    }
+  }
+
+  Future<void> _writeAutoBackupBeforeImport({
+    required AppSettingsModel settings,
+    required Future<List<int>> Function(String assetPath) assetLoader,
+  }) async {
+    final backupDir = await storageService.getBackupDirectory();
+    final snapshot = await buildCurrentBundle(
+      settings: settings,
+      includeCustomLogoBytes: true,
+      assetLoader: assetLoader,
     );
+    final stamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
+    final outFile = File(p.join(backupDir.path, 'auto_backup_before_import_$stamp.json'));
+    await outFile.writeAsString(snapshot.toPrettyJsonString(), flush: true);
 
-    // 5. 应用水印布局、颜色、透明度、圆角与字段配置到当前默认模板
-    final templates = await templatesDao.getAllTemplates();
-    Template? activeTemplate;
-    for (final t in templates) {
-      if (t.isDefault) {
-        activeTemplate = t;
-        break;
-      }
+    // 仅保留最近 3 份自动备份，防止 Backup/ 目录无限增长。
+    final backups = backupDir
+        .listSync()
+        .whereType<File>()
+        .where((f) => p.basename(f.path).startsWith('auto_backup_before_import_'))
+        .toList()
+      ..sort((a, b) => b.path.compareTo(a.path));
+    for (final stale in backups.skip(3)) {
+      try {
+        await stale.delete();
+      } catch (_) {}
     }
-    activeTemplate ??= templates.isNotEmpty ? templates.first : null;
-    if (activeTemplate != null) {
-      await templateService.saveConfig(activeTemplate, bundle.templateConfig);
-    }
-
-    // 6. 同步天气显示、地址精简度与经纬度偏好（保留本机相册自动同步开关）
-    await saveSettings(
-      currentSettings.copyWith(
-        showWeather: bundle.showWeather,
-        addressDetailLevel: bundle.addressDetailLevel,
-        showCoordinates: bundle.showCoordinates,
-        useCustomCoordinates: bundle.useCustomCoordinates,
-        customLat: bundle.customLat,
-        customLng: bundle.customLng,
-        clearCustomCoords: !bundle.useCustomCoordinates ||
-            bundle.customLat == null ||
-            bundle.customLng == null,
-      ),
-    );
   }
 }
 

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
@@ -8,7 +9,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-/// 远端版本发布信息（来自 GitHub Releases）。
+/// 远端版本发布信息（来自自有镜像 latest.json 或 GitHub Releases）。
 class AppReleaseInfo {
   const AppReleaseInfo({
     required this.versionName,
@@ -18,6 +19,7 @@ class AppReleaseInfo {
     required this.apkFileName,
     required this.apkSizeBytes,
     required this.htmlUrl,
+    this.apkSha256,
   });
 
   final String versionName;
@@ -27,6 +29,9 @@ class AppReleaseInfo {
   final String apkFileName;
   final int apkSizeBytes;
   final String htmlUrl;
+
+  /// 清单提供的 APK SHA-256 十六进制摘要（小写 64 位，缺省为空）。
+  final String? apkSha256;
 }
 
 /// 检查更新结果。
@@ -228,6 +233,10 @@ class AppUpdateService {
         .trim();
     final sizeBytes = (data['sizeBytes'] as num?)?.toInt() ?? 0;
     final releaseNotes = (data['releaseNotes'] as String? ?? '').trim();
+    final rawSha256 = (data['sha256'] as String? ?? '').trim().toLowerCase();
+    final validSha256 = RegExp(r'^[a-f0-9]{64}$').hasMatch(rawSha256)
+        ? rawSha256
+        : null;
 
     return AppReleaseInfo(
       versionName: versionName,
@@ -237,7 +246,39 @@ class AppUpdateService {
       apkFileName: apkFileName,
       apkSizeBytes: sizeBytes,
       htmlUrl: 'https://seerking.com/downloads.html',
+      apkSha256: validSha256,
     );
+  }
+
+  /// 流式计算本地文件的 SHA-256 十六进制摘要（小写 64 位），避免一次性读入整包 APK。
+  static Future<String> computeFileSha256(String filePath) async {
+    final digest = await sha256.bind(File(filePath).openRead()).first;
+    return digest.toString().toLowerCase();
+  }
+
+  /// 校验已下载 APK 的大小与 SHA-256 摘要，返回 null 表示校验通过，否则返回中文错误原因。
+  static Future<String?> verifyApkFile(
+    String apkPath,
+    AppReleaseInfo release,
+  ) async {
+    final file = File(apkPath);
+    if (!await file.exists()) {
+      return '安装包文件已丢失，请重新下载。';
+    }
+    if (release.apkSizeBytes > 0) {
+      final actualSize = await file.length();
+      if (actualSize != release.apkSizeBytes) {
+        return '安装包大小不匹配（实测 $actualSize B，应为 ${release.apkSizeBytes} B），已删除，请重新下载。';
+      }
+    }
+    final expectedSha = release.apkSha256?.trim().toLowerCase();
+    if (expectedSha != null && expectedSha.isNotEmpty) {
+      final actualSha = await computeFileSha256(apkPath);
+      if (actualSha != expectedSha) {
+        return '安装包 SHA-256 校验失败（文件可能损坏或被篡改），已删除，请重新下载。';
+      }
+    }
+    return null;
   }
 
   Future<String>? _activeDownloadFuture;

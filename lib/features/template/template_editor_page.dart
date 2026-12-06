@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/database/app_database.dart';
+import '../../core/watermark/engine/watermark_canvas_drawer.dart';
 import '../../core/watermark/engine/watermark_preview_widget.dart';
 import '../../core/watermark/models/watermark_models.dart';
 import '../project/project_service.dart';
@@ -36,6 +37,9 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
 
   // 手势拖动/双指缩放临时基准值（在 onScaleEnd 统一压入撤销栈）
   WatermarkLayout? _layoutAtGestureStart;
+  Size _previewCanvasSize = const Size(300, 400);
+  double _dragMaxNormX = 1.0;
+  double _dragMaxNormY = 1.0;
 
   static const List<String> _bgColorPresets = <String>[
     '#FF000000',
@@ -150,6 +154,30 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
         : source.copyWith(portraitLayout: nextLayout);
   }
 
+  /// 基于当前渲染画布测量水印实际左上角及可移动范围，避免从居中/贴边锚点切换为自由坐标时瞬移或死区。
+  ({double x, double y, double maxX, double maxY}) _measureActualOrigin(
+    Size canvasSize,
+  ) {
+    final safeSize = (canvasSize.width > 0 && canvasSize.height > 0)
+        ? canvasSize
+        : (_isLandscape ? const Size(400, 300) : const Size(300, 400));
+    final previewCtx = _buildPreviewContext();
+    final hasLogo = (previewCtx.logoPath?.trim().isNotEmpty ?? false);
+    final bounds = const WatermarkCanvasDrawer().measureBounds(
+      canvasSize: safeSize,
+      config: _workingConfig,
+      context: previewCtx,
+      hasLogoImage: hasLogo,
+    );
+    final maxX =
+        ((safeSize.width - bounds.rect.width) / safeSize.width).clamp(0.0, 1.0);
+    final maxY = ((safeSize.height - bounds.rect.height) / safeSize.height)
+        .clamp(0.0, 1.0);
+    final actualX = (bounds.rect.left / safeSize.width).clamp(0.0, maxX);
+    final actualY = (bounds.rect.top / safeSize.height).clamp(0.0, maxY);
+    return (x: actualX, y: actualY, maxX: maxX, maxY: maxY);
+  }
+
   void _applyNineGridAnchor(WatermarkAnchor anchor) {
     final x = switch (anchor) {
       WatermarkAnchor.topLeft ||
@@ -185,9 +213,11 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
   }
 
   void _nudgePosition(double dx, double dy) {
+    final measured = _measureActualOrigin(_previewCanvasSize);
     final nextLayout = _activeLayout.copyWith(
-      x: (_activeLayout.x + dx).clamp(0.0, 1.0),
-      y: (_activeLayout.y + dy).clamp(0.0, 1.0),
+      anchor: WatermarkAnchor.topLeft,
+      x: (measured.x + dx).clamp(0.0, measured.maxX),
+      y: (measured.y + dy).clamp(0.0, measured.maxY),
     );
     _commitConfig(_replaceActiveLayout(_workingConfig, nextLayout));
   }
@@ -269,6 +299,8 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
           : '北京市朝阳区建国路88号施工现场',
       wgs84Lat: 39.908722,
       wgs84Lng: 116.468214,
+      altitude: 412.5,
+      heading: 68.0,
       locationSource: 'live_gps',
       clientUnit: (currentProject?.clientUnit.isNotEmpty ?? false)
           ? currentProject!.clientUnit
@@ -282,6 +314,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
       manager: (currentProject?.manager.isNotEmpty ?? false)
           ? currentProject!.manager
           : '李明',
+      weather: '晴 24°C',
       logoPath: currentProject?.logoPath,
     );
   }
@@ -366,32 +399,51 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
                   aspectRatio: aspectRatio,
                   child: LayoutBuilder(
                     builder: (context, constraints) {
+                      _previewCanvasSize = Size(
+                        constraints.maxWidth,
+                        constraints.maxHeight,
+                      );
                       return ClipRRect(
                         borderRadius: BorderRadius.circular(12),
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
                           onScaleStart: (_) {
-                            _layoutAtGestureStart = _activeLayout;
+                            final measured = _measureActualOrigin(
+                              _previewCanvasSize,
+                            );
+                            _dragMaxNormX = measured.maxX;
+                            _dragMaxNormY = measured.maxY;
+                            _layoutAtGestureStart = _activeLayout.copyWith(
+                              anchor: WatermarkAnchor.topLeft,
+                              x: measured.x,
+                              y: measured.y,
+                            );
                           },
                           onScaleUpdate: (details) {
                             final start = _layoutAtGestureStart;
                             if (start == null) return;
                             final cur = _activeLayout;
 
-                            // 红线 3：单指拖拽平移，双指缩放，全部执行 [0.0, 1.0] 边界钳制
+                            // 红线 3：单指拖拽平移，双指缩放，基于真实左上角坐标移动并钳制在画布内
                             if (details.pointerCount == 1 ||
                                 details.scale == 1.0) {
                               if (details.focalPointDelta == Offset.zero) {
                                 return;
                               }
+                              final baseX = cur.anchor == WatermarkAnchor.topLeft
+                                  ? cur.x
+                                  : start.x;
+                              final baseY = cur.anchor == WatermarkAnchor.topLeft
+                                  ? cur.y
+                                  : start.y;
                               final dxNorm = details.focalPointDelta.dx /
                                   constraints.maxWidth;
                               final dyNorm = details.focalPointDelta.dy /
                                   constraints.maxHeight;
                               final nextLayout = cur.copyWith(
                                 anchor: WatermarkAnchor.topLeft,
-                                x: (cur.x + dxNorm).clamp(0.0, 1.0),
-                                y: (cur.y + dyNorm).clamp(0.0, 1.0),
+                                x: (baseX + dxNorm).clamp(0.0, _dragMaxNormX),
+                                y: (baseY + dyNorm).clamp(0.0, _dragMaxNormY),
                               );
                               _updateLiveConfigWithoutHistory(
                                 _replaceActiveLayout(
@@ -617,59 +669,231 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
     );
   }
 
+  static const List<(String key, String label, String desc)> _addableFieldSpecs =
+      <(String, String, String)>[
+    (WatermarkFieldKey.altitude, '海拔高度', '从实时 GPS 读取海拔（米）'),
+    (WatermarkFieldKey.heading, '拍摄方位', '方向传感器/GPS 方位角（如 东北 45°）'),
+    (WatermarkFieldKey.clientUnit, '建设单位', '当前项目填写的建设单位'),
+    (WatermarkFieldKey.contractorUnit, '施工单位', '当前项目填写的施工单位'),
+    (WatermarkFieldKey.supervisorUnit, '监理单位', '当前项目填写的监理单位'),
+    (WatermarkFieldKey.manager, '现场负责人', '当前项目填写的负责人'),
+    (WatermarkFieldKey.weather, '当天天气', '根据定位自动获取的天气'),
+    (WatermarkFieldKey.coordinates, '经纬度', '实时 WGS-84 或自定义经纬度'),
+    (WatermarkFieldKey.partName, '施工部位', '拍照页快捷选择的施工部位'),
+    (WatermarkFieldKey.address, '拍摄地点', '逆地理地址或预设地址'),
+    (WatermarkFieldKey.remark, '现场备注', '拍照页输入的现场备注'),
+    (WatermarkFieldKey.staticText, '自定义固定文本', '在水印中固定显示一段静态文字'),
+  ];
+
   Widget _buildFieldsTab() {
     final fields = _workingConfig.fields;
-    return ListView.separated(
-      padding: const EdgeInsets.all(12),
-      itemCount: fields.length,
-      separatorBuilder: (_, _) => const Divider(height: 1),
-      itemBuilder: (context, index) {
-        final field = fields[index];
-        return ListTile(
-          dense: true,
-          leading: Switch(
-            value: field.visible,
-            onChanged: (val) {
-              final next = List<WatermarkField>.from(fields);
-              next[index] = field.copyWith(visible: val);
-              _commitConfig(_workingConfig.copyWith(fields: next));
-            },
-          ),
-          title: Text(field.label.isEmpty ? field.fieldKey : field.label),
-          subtitle: Text(
-            field.isHeader ? '标题栏字段 (${field.fieldKey})' : field.fieldKey,
-          ),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
+    return Column(
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          child: Row(
             children: <Widget>[
-              IconButton(
-                tooltip: '编辑标签前缀',
-                icon: const Icon(Icons.edit_outlined, size: 18),
-                onPressed: () => _editFieldLabel(index, field),
+              Text(
+                '共 ${fields.length} 个字段',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
-              IconButton(
-                tooltip: '上移',
-                icon: const Icon(Icons.arrow_upward, size: 18),
-                onPressed: index == 0 ? null : () => _moveField(index, -1),
-              ),
-              if (field.fieldKey == WatermarkFieldKey.shootTime)
-                IconButton(
-                  tooltip: '时间格式',
-                  icon: const Icon(Icons.schedule, size: 18),
-                  onPressed: () => _editTimeFormat(index, field),
-                ),
-              IconButton(
-                tooltip: '下移',
-                icon: const Icon(Icons.arrow_downward, size: 18),
-                onPressed: index == fields.length - 1
-                    ? null
-                    : () => _moveField(index, 1),
+              const Spacer(),
+              FilledButton.tonalIcon(
+                onPressed: _showAddFieldSheet,
+                icon: const Icon(Icons.add, size: 16),
+                label: const Text('添加字段'),
               ),
             ],
           ),
-        );
-      },
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: ListView.separated(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            itemCount: fields.length,
+            separatorBuilder: (_, _) => const Divider(height: 1),
+            itemBuilder: (context, index) {
+              final field = fields[index];
+              return ListTile(
+                dense: true,
+                leading: Switch(
+                  value: field.visible,
+                  onChanged: (val) {
+                    final next = List<WatermarkField>.from(fields);
+                    next[index] = field.copyWith(visible: val);
+                    _commitConfig(_workingConfig.copyWith(fields: next));
+                  },
+                ),
+                title: Text(field.label.isEmpty ? field.fieldKey : field.label),
+                subtitle: Text(
+                  field.isHeader
+                      ? '标题栏字段 (${field.fieldKey})'
+                      : (field.fieldKey == WatermarkFieldKey.staticText
+                          ? '固定文本：${field.staticText ?? ""}'
+                          : field.fieldKey),
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    IconButton(
+                      tooltip: '编辑标签前缀',
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                      onPressed: () => _editFieldLabel(index, field),
+                    ),
+                    IconButton(
+                      tooltip: '上移',
+                      icon: const Icon(Icons.arrow_upward, size: 18),
+                      onPressed: index == 0 ? null : () => _moveField(index, -1),
+                    ),
+                    if (field.fieldKey == WatermarkFieldKey.shootTime)
+                      IconButton(
+                        tooltip: '时间格式',
+                        icon: const Icon(Icons.schedule, size: 18),
+                        onPressed: () => _editTimeFormat(index, field),
+                      ),
+                    IconButton(
+                      tooltip: '下移',
+                      icon: const Icon(Icons.arrow_downward, size: 18),
+                      onPressed: index == fields.length - 1
+                          ? null
+                          : () => _moveField(index, 1),
+                    ),
+                    if (!field.isHeader && fields.length > 1)
+                      IconButton(
+                        tooltip: '移除字段',
+                        icon: const Icon(Icons.delete_outline, size: 18),
+                        onPressed: () => _removeField(index),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
+  }
+
+  Future<void> _showAddFieldSheet() async {
+    final existingKeys = _workingConfig.fields.map((f) => f.fieldKey).toSet();
+    final available = _addableFieldSpecs.where((spec) {
+      if (spec.$1 == WatermarkFieldKey.staticText) return true;
+      return !existingKeys.contains(spec.$1);
+    }).toList();
+
+    if (available.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('全部内置字段均已添加')),
+      );
+      return;
+    }
+
+    final picked = await showModalBottomSheet<(String, String, String)>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: <Widget>[
+            const ListTile(
+              title: Text(
+                '添加水印字段',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+            const Divider(height: 1),
+            for (final spec in available)
+              ListTile(
+                title: Text(spec.$2),
+                subtitle: Text(spec.$3),
+                trailing: const Icon(Icons.add_circle_outline),
+                onTap: () => Navigator.of(ctx).pop(spec),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+
+    if (picked.$1 == WatermarkFieldKey.staticText) {
+      await _addStaticTextField();
+      return;
+    }
+
+    final next = List<WatermarkField>.from(_workingConfig.fields)
+      ..add(
+        WatermarkField(
+          fieldKey: picked.$1,
+          label: picked.$2,
+          visible: true,
+        ),
+      );
+    _commitConfig(_workingConfig.copyWith(fields: next));
+  }
+
+  Future<void> _addStaticTextField() async {
+    final labelCtrl = TextEditingController(text: '说明');
+    final valueCtrl = TextEditingController();
+    final result = await showDialog<(String, String)>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('添加自定义固定文本'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            TextField(
+              controller: labelCtrl,
+              decoration: const InputDecoration(
+                labelText: '标签前缀（可留空）',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: valueCtrl,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: '固定显示内容',
+                hintText: '如：仅供工程验收留档',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(
+              (labelCtrl.text.trim(), valueCtrl.text.trim()),
+            ),
+            child: const Text('添加'),
+          ),
+        ],
+      ),
+    );
+    labelCtrl.dispose();
+    valueCtrl.dispose();
+    if (result == null || result.$2.isEmpty || !mounted) return;
+
+    final next = List<WatermarkField>.from(_workingConfig.fields)
+      ..add(
+        WatermarkField(
+          fieldKey: WatermarkFieldKey.staticText,
+          label: result.$1,
+          staticText: result.$2,
+          visible: true,
+        ),
+      );
+    _commitConfig(_workingConfig.copyWith(fields: next));
+  }
+
+  void _removeField(int index) {
+    final next = List<WatermarkField>.from(_workingConfig.fields)
+      ..removeAt(index);
+    _commitConfig(_workingConfig.copyWith(fields: next));
   }
 
   void _moveField(int index, int delta) {

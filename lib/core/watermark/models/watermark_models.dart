@@ -399,20 +399,59 @@ class WatermarkTemplateConfig {
   });
 
   static const int supportedSchemaVersion = 1;
+  static const String defaultTimeFormat = 'yyyy-MM-dd HH:mm:ss';
+  static final Map<String, bool> _timeFormatValidCache = <String, bool>{};
+  static final Map<String, DateFormat> _dateFormatCache = <String, DateFormat>{};
 
-  /// 校验 `shoot_time` 自定义时间格式串是否合法。
+  /// 校验 `shoot_time` 自定义时间格式串是否合法（结果按 pattern 缓存，避免每帧重复正则校验）。
   static bool isValidTimeFormat(String? pattern) {
     if (pattern == null || pattern.trim().isEmpty) return true;
+    final cached = _timeFormatValidCache[pattern];
+    if (cached != null) return cached;
+
+    bool valid = false;
     final quoteCount = "'".allMatches(pattern).length;
-    if (quoteCount.isOdd) return false;
-    final stripped = pattern.replaceAll(RegExp(r"'[^']*'"), '');
-    if (!RegExp(r'[yMdHhmsEaSkKwWDFg]').hasMatch(stripped)) return false;
-    try {
-      final out = DateFormat(pattern).format(DateTime(2026, 1, 1, 12, 0, 0));
-      return out.trim().isNotEmpty;
-    } catch (_) {
-      return false;
+    if (quoteCount.isEven) {
+      final stripped = pattern.replaceAll(RegExp(r"'[^']*'"), '');
+      if (RegExp(r'[yMdHhmsEaSkKwWDFg]').hasMatch(stripped)) {
+        try {
+          final fmt = DateFormat(pattern);
+          final out = fmt.format(DateTime(2026, 1, 1, 12, 0, 0));
+          valid = out.trim().isNotEmpty;
+          if (valid && _dateFormatCache.length < 64) {
+            _dateFormatCache[pattern] = fmt;
+          }
+        } catch (_) {
+          valid = false;
+        }
+      }
     }
+    if (_timeFormatValidCache.length < 128) {
+      _timeFormatValidCache[pattern] = valid;
+    }
+    return valid;
+  }
+
+  /// 使用缓存的 [DateFormat] 格式化拍摄时间，非法格式自动回退默认格式。
+  static String formatShootTime(DateTime shootTime, String? customPattern) {
+    final pattern = (customPattern != null && customPattern.isNotEmpty)
+        ? customPattern
+        : defaultTimeFormat;
+    if (isValidTimeFormat(pattern)) {
+      try {
+        final fmt = _dateFormatCache.putIfAbsent(
+          pattern,
+          () => DateFormat(pattern),
+        );
+        final formatted = fmt.format(shootTime);
+        if (formatted.trim().isNotEmpty) return formatted;
+      } catch (_) {}
+    }
+    final fallback = _dateFormatCache.putIfAbsent(
+      defaultTimeFormat,
+      () => DateFormat(defaultTimeFormat),
+    );
+    return fallback.format(shootTime);
   }
 
   factory WatermarkTemplateConfig.fromJson(Map<String, dynamic> json) {
@@ -553,6 +592,7 @@ class WatermarkRenderContext {
     this.weather = '',
     this.altitude,
     this.heading,
+    this.timeVerified = false,
     this.logoPath,
   });
 
@@ -579,6 +619,7 @@ class WatermarkRenderContext {
       weather: _asString(map['weather'], ''),
       altitude: map['altitude'] is num ? (map['altitude'] as num).toDouble() : null,
       heading: map['heading'] is num ? (map['heading'] as num).toDouble() : null,
+      timeVerified: map['timeVerified'] == true,
       logoPath: map['logoPath'] as String?,
     );
   }
@@ -598,6 +639,7 @@ class WatermarkRenderContext {
   final String weather;
   final double? altitude;
   final double? heading;
+  final bool timeVerified;
   final String? logoPath;
 
   String resolveFieldValue(WatermarkField field) {
@@ -609,18 +651,10 @@ class WatermarkRenderContext {
       case WatermarkFieldKey.remark:
         return remark;
       case WatermarkFieldKey.shootTime:
-        final pattern =
-            (field.timeFormat != null && field.timeFormat!.isNotEmpty)
-                ? field.timeFormat!
-                : 'yyyy-MM-dd HH:mm:ss';
-        if (!WatermarkTemplateConfig.isValidTimeFormat(pattern)) {
-          return DateFormat('yyyy-MM-dd HH:mm:ss').format(shootTime);
-        }
-        try {
-          final formatted = DateFormat(pattern).format(shootTime);
-          if (formatted.trim().isNotEmpty) return formatted;
-        } catch (_) {}
-        return DateFormat('yyyy-MM-dd HH:mm:ss').format(shootTime);
+        return WatermarkTemplateConfig.formatShootTime(
+          shootTime,
+          field.timeFormat,
+        );
       case WatermarkFieldKey.address:
         if (address.trim().isEmpty) {
           return locationSource == 'failed' ? '定位失败' : '';
@@ -642,13 +676,14 @@ class WatermarkRenderContext {
       case WatermarkFieldKey.contractorUnit:
         return contractorUnit;
       case WatermarkFieldKey.altitude:
-        if (altitude == null) return '';
+        if (altitude == null || !altitude!.isFinite) return '';
         return '${altitude!.toStringAsFixed(1)} m';
       case WatermarkFieldKey.heading:
-        if (heading == null || heading! < 0) return '';
+        if (heading == null || !heading!.isFinite || heading! < 0) return '';
         const dirs = ['正北', '东北', '正东', '东南', '正南', '西南', '正西', '西北'];
-        final idx = (((heading! % 360) + 22.5) ~/ 45) % 8;
-        return '${dirs[idx]} ${heading!.round()}°';
+        final normalized = heading! % 360;
+        final idx = ((normalized + 22.5) ~/ 45) % 8;
+        return '${dirs[idx]} ${normalized.round() % 360}°';
       case WatermarkFieldKey.supervisorUnit:
         return supervisorUnit;
       case WatermarkFieldKey.manager:
@@ -676,6 +711,9 @@ class WatermarkRenderContext {
         'supervisorUnit': supervisorUnit,
         'manager': manager,
         'weather': weather,
+        if (altitude != null) 'altitude': altitude,
+        if (heading != null) 'heading': heading,
+        if (timeVerified) 'timeVerified': true,
         'logoPath': logoPath,
       };
 

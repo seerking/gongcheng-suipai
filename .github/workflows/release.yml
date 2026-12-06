@@ -55,6 +55,9 @@ jobs:
       - name: Analyze code
         run: flutter analyze
 
+      - name: Run unit & widget tests
+        run: flutter test
+
       - name: Build arm64-v8a Release APK
         run: flutter build apk --release --target-platform android-arm64
 
@@ -70,20 +73,32 @@ jobs:
           APK_NAME="gongcheng-suipai-${TAG_NAME}-arm64.apk"
           cp build/app/outputs/flutter-apk/app-release.apk "${APK_NAME}"
           APK_SIZE=$(stat -c%s "${APK_NAME}")
+          APK_SHA256=$(sha256sum "${APK_NAME}" | awk '{print $1}')
           UPDATED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           COMMIT_MSG=$(git log -1 --pretty=%B | tr '\r' ' ')
           BASE_URL="${SITE_BASE_URL%/}"
 
-          python3 - <<PY
+          VERSION_NAME="${VERSION_NAME}" \
+          TAG_NAME="${TAG_NAME}" \
+          BASE_URL="${BASE_URL}" \
+          APK_NAME="${APK_NAME}" \
+          APK_SIZE="${APK_SIZE}" \
+          APK_SHA256="${APK_SHA256}" \
+          COMMIT_MSG="${COMMIT_MSG}" \
+          UPDATED_AT="${UPDATED_AT}" \
+          python3 - <<'PY'
           import json
+          import os
+
           manifest = {
-              "version": "${VERSION_NAME}",
-              "tagName": "${TAG_NAME}",
-              "apkUrl": f"${BASE_URL}/${APK_NAME}",
-              "apkFileName": "${APK_NAME}",
-              "sizeBytes": int("${APK_SIZE}"),
-              "releaseNotes": """${COMMIT_MSG}""".strip() or "包含功能优化与稳定性改进。",
-              "updatedAt": "${UPDATED_AT}",
+              "version": os.environ["VERSION_NAME"],
+              "tagName": os.environ["TAG_NAME"],
+              "apkUrl": f'{os.environ["BASE_URL"]}/{os.environ["APK_NAME"]}',
+              "apkFileName": os.environ["APK_NAME"],
+              "sizeBytes": int(os.environ["APK_SIZE"]),
+              "sha256": os.environ["APK_SHA256"],
+              "releaseNotes": os.environ["COMMIT_MSG"].strip() or "包含功能优化与稳定性改进。",
+              "updatedAt": os.environ["UPDATED_AT"],
           }
           with open("latest.json", "w", encoding="utf-8") as f:
               json.dump(manifest, f, ensure_ascii=False, indent=2)
@@ -110,6 +125,7 @@ jobs:
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_KEY || secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           MIRROR_DIR: ${{ secrets.DEPLOY_MIRROR_PATH || '/var/www/dl/downloads/gongcheng-suipai' }}
         run: |
           if [ -z "$MIRROR_HOST" ]; then
@@ -120,8 +136,16 @@ jobs:
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf "%s\n" "$DEPLOY_SSH_KEY" > ~/.ssh/mirror_key
           chmod 600 ~/.ssh/mirror_key
-          SSH_OPTS="-i ~/.ssh/mirror_key -p ${PORT} -o ConnectTimeout=25 -o ServerAliveInterval=15 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
-          SCP_OPTS="-i ~/.ssh/mirror_key -P ${PORT} -o ConnectTimeout=25 -o ServerAliveInterval=15 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          if [ -n "$DEPLOY_KNOWN_HOSTS" ]; then
+            printf "%s\n" "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+            chmod 644 ~/.ssh/known_hosts
+            HOST_KEY_OPTS="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=${HOME}/.ssh/known_hosts"
+          else
+            echo "::warning::DEPLOY_KNOWN_HOSTS secret not set; falling back to accept-new host key checking."
+            HOST_KEY_OPTS="-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${HOME}/.ssh/known_hosts"
+          fi
+          SSH_OPTS="-i ~/.ssh/mirror_key -p ${PORT} -o ConnectTimeout=25 -o ServerAliveInterval=15 ${HOST_KEY_OPTS}"
+          SCP_OPTS="-i ~/.ssh/mirror_key -P ${PORT} -o ConnectTimeout=25 -o ServerAliveInterval=15 ${HOST_KEY_OPTS}"
           for attempt in 1 2 3; do
             echo "mirror deploy attempt ${attempt}/3..."
             if ssh ${SSH_OPTS} "${DEPLOY_USER}@${MIRROR_HOST}" "mkdir -p '${MIRROR_DIR}'" \
@@ -152,6 +176,7 @@ jobs:
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_KEY || secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           DEPLOY_TARGET_DIR: ${{ secrets.DEPLOY_PATH || secrets.DEPLOY_TARGET_DIR }}
         run: |
           if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ] || [ -z "$DEPLOY_TARGET_DIR" ]; then
@@ -164,9 +189,17 @@ jobs:
           chmod 700 ~/.ssh
           printf "%s\n" "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
+          if [ -n "$DEPLOY_KNOWN_HOSTS" ]; then
+            printf "%s\n" "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+            chmod 644 ~/.ssh/known_hosts
+            HOST_KEY_OPTS="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=${HOME}/.ssh/known_hosts"
+          else
+            echo "::warning::DEPLOY_KNOWN_HOSTS secret not set; falling back to accept-new host key checking."
+            HOST_KEY_OPTS="-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${HOME}/.ssh/known_hosts"
+          fi
 
-          SSH_OPTS="-i ~/.ssh/deploy_key -p ${PORT} -o ConnectTimeout=25 -o ServerAliveInterval=15 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
-          SCP_OPTS="-i ~/.ssh/deploy_key -P ${PORT} -o ConnectTimeout=25 -o ServerAliveInterval=15 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          SSH_OPTS="-i ~/.ssh/deploy_key -p ${PORT} -o ConnectTimeout=25 -o ServerAliveInterval=15 ${HOST_KEY_OPTS}"
+          SCP_OPTS="-i ~/.ssh/deploy_key -P ${PORT} -o ConnectTimeout=25 -o ServerAliveInterval=15 ${HOST_KEY_OPTS}"
 
           for attempt in 1 2 3; do
             echo "SCP deploy attempt ${attempt}/3..."

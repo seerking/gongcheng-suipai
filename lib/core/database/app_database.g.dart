@@ -839,6 +839,21 @@ class $PhotosTable extends Photos with TableInfo<$PhotosTable, Photo> {
     ),
     defaultValue: const Constant(false),
   );
+  static const VerificationMeta _syncedToGalleryMeta = const VerificationMeta(
+    'syncedToGallery',
+  );
+  @override
+  late final GeneratedColumn<bool> syncedToGallery = GeneratedColumn<bool>(
+    'synced_to_gallery',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("synced_to_gallery" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -856,6 +871,7 @@ class $PhotosTable extends Photos with TableInfo<$PhotosTable, Photo> {
     templateId,
     metadataJson,
     isImported,
+    syncedToGallery,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -986,6 +1002,15 @@ class $PhotosTable extends Photos with TableInfo<$PhotosTable, Photo> {
         isImported.isAcceptableOrUnknown(data['is_imported']!, _isImportedMeta),
       );
     }
+    if (data.containsKey('synced_to_gallery')) {
+      context.handle(
+        _syncedToGalleryMeta,
+        syncedToGallery.isAcceptableOrUnknown(
+          data['synced_to_gallery']!,
+          _syncedToGalleryMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -1055,6 +1080,10 @@ class $PhotosTable extends Photos with TableInfo<$PhotosTable, Photo> {
         DriftSqlType.bool,
         data['${effectivePrefix}is_imported'],
       )!,
+      syncedToGallery: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}synced_to_gallery'],
+      )!,
     );
   }
 
@@ -1080,6 +1109,7 @@ class Photo extends DataClass implements Insertable<Photo> {
   final String templateId;
   final String metadataJson;
   final bool isImported;
+  final bool syncedToGallery;
   const Photo({
     required this.id,
     required this.projectId,
@@ -1096,6 +1126,7 @@ class Photo extends DataClass implements Insertable<Photo> {
     required this.templateId,
     required this.metadataJson,
     required this.isImported,
+    required this.syncedToGallery,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -1119,6 +1150,7 @@ class Photo extends DataClass implements Insertable<Photo> {
     map['template_id'] = Variable<String>(templateId);
     map['metadata_json'] = Variable<String>(metadataJson);
     map['is_imported'] = Variable<bool>(isImported);
+    map['synced_to_gallery'] = Variable<bool>(syncedToGallery);
     return map;
   }
 
@@ -1143,6 +1175,7 @@ class Photo extends DataClass implements Insertable<Photo> {
       templateId: Value(templateId),
       metadataJson: Value(metadataJson),
       isImported: Value(isImported),
+      syncedToGallery: Value(syncedToGallery),
     );
   }
 
@@ -1167,6 +1200,7 @@ class Photo extends DataClass implements Insertable<Photo> {
       templateId: serializer.fromJson<String>(json['templateId']),
       metadataJson: serializer.fromJson<String>(json['metadataJson']),
       isImported: serializer.fromJson<bool>(json['isImported']),
+      syncedToGallery: serializer.fromJson<bool>(json['syncedToGallery']),
     );
   }
   @override
@@ -1188,6 +1222,7 @@ class Photo extends DataClass implements Insertable<Photo> {
       'templateId': serializer.toJson<String>(templateId),
       'metadataJson': serializer.toJson<String>(metadataJson),
       'isImported': serializer.toJson<bool>(isImported),
+      'syncedToGallery': serializer.toJson<bool>(syncedToGallery),
     };
   }
 
@@ -1207,6 +1242,7 @@ class Photo extends DataClass implements Insertable<Photo> {
     String? templateId,
     String? metadataJson,
     bool? isImported,
+    bool? syncedToGallery,
   }) => Photo(
     id: id ?? this.id,
     projectId: projectId ?? this.projectId,
@@ -1223,6 +1259,7 @@ class Photo extends DataClass implements Insertable<Photo> {
     templateId: templateId ?? this.templateId,
     metadataJson: metadataJson ?? this.metadataJson,
     isImported: isImported ?? this.isImported,
+    syncedToGallery: syncedToGallery ?? this.syncedToGallery,
   );
   Photo copyWithCompanion(PhotosCompanion data) {
     return Photo(
@@ -1257,6 +1294,9 @@ class Photo extends DataClass implements Insertable<Photo> {
       isImported: data.isImported.present
           ? data.isImported.value
           : this.isImported,
+      syncedToGallery: data.syncedToGallery.present
+          ? data.syncedToGallery.value
+          : this.syncedToGallery,
     );
   }
 
@@ -1277,7 +1317,8 @@ class Photo extends DataClass implements Insertable<Photo> {
           ..write('watermarkedPath: $watermarkedPath, ')
           ..write('templateId: $templateId, ')
           ..write('metadataJson: $metadataJson, ')
-          ..write('isImported: $isImported')
+          ..write('isImported: $isImported, ')
+          ..write('syncedToGallery: $syncedToGallery')
           ..write(')'))
         .toString();
   }
@@ -1299,6 +1340,7 @@ class Photo extends DataClass implements Insertable<Photo> {
     templateId,
     metadataJson,
     isImported,
+    syncedToGallery,
   );
   @override
   bool operator ==(Object other) =>
@@ -1318,7 +1360,8 @@ class Photo extends DataClass implements Insertable<Photo> {
           other.watermarkedPath == this.watermarkedPath &&
           other.templateId == this.templateId &&
           other.metadataJson == this.metadataJson &&
-          other.isImported == this.isImported);
+          other.isImported == this.isImported &&
+          other.syncedToGallery == this.syncedToGallery);
 }
 
 class PhotosCompanion extends UpdateCompanion<Photo> {
@@ -1337,6 +1380,7 @@ class PhotosCompanion extends UpdateCompanion<Photo> {
   final Value<String> templateId;
   final Value<String> metadataJson;
   final Value<bool> isImported;
+  final Value<bool> syncedToGallery;
   final Value<int> rowid;
   const PhotosCompanion({
     this.id = const Value.absent(),
@@ -1354,6 +1398,7 @@ class PhotosCompanion extends UpdateCompanion<Photo> {
     this.templateId = const Value.absent(),
     this.metadataJson = const Value.absent(),
     this.isImported = const Value.absent(),
+    this.syncedToGallery = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   PhotosCompanion.insert({
@@ -1372,6 +1417,7 @@ class PhotosCompanion extends UpdateCompanion<Photo> {
     required String templateId,
     required String metadataJson,
     this.isImported = const Value.absent(),
+    this.syncedToGallery = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        projectId = Value(projectId),
@@ -1395,6 +1441,7 @@ class PhotosCompanion extends UpdateCompanion<Photo> {
     Expression<String>? templateId,
     Expression<String>? metadataJson,
     Expression<bool>? isImported,
+    Expression<bool>? syncedToGallery,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -1413,6 +1460,7 @@ class PhotosCompanion extends UpdateCompanion<Photo> {
       if (templateId != null) 'template_id': templateId,
       if (metadataJson != null) 'metadata_json': metadataJson,
       if (isImported != null) 'is_imported': isImported,
+      if (syncedToGallery != null) 'synced_to_gallery': syncedToGallery,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -1433,6 +1481,7 @@ class PhotosCompanion extends UpdateCompanion<Photo> {
     Value<String>? templateId,
     Value<String>? metadataJson,
     Value<bool>? isImported,
+    Value<bool>? syncedToGallery,
     Value<int>? rowid,
   }) {
     return PhotosCompanion(
@@ -1451,6 +1500,7 @@ class PhotosCompanion extends UpdateCompanion<Photo> {
       templateId: templateId ?? this.templateId,
       metadataJson: metadataJson ?? this.metadataJson,
       isImported: isImported ?? this.isImported,
+      syncedToGallery: syncedToGallery ?? this.syncedToGallery,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -1503,6 +1553,9 @@ class PhotosCompanion extends UpdateCompanion<Photo> {
     if (isImported.present) {
       map['is_imported'] = Variable<bool>(isImported.value);
     }
+    if (syncedToGallery.present) {
+      map['synced_to_gallery'] = Variable<bool>(syncedToGallery.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -1527,6 +1580,7 @@ class PhotosCompanion extends UpdateCompanion<Photo> {
           ..write('templateId: $templateId, ')
           ..write('metadataJson: $metadataJson, ')
           ..write('isImported: $isImported, ')
+          ..write('syncedToGallery: $syncedToGallery, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -2988,6 +3042,7 @@ typedef $$PhotosTableCreateCompanionBuilder = PhotosCompanion Function({
   required String templateId,
   required String metadataJson,
   Value<bool> isImported,
+  Value<bool> syncedToGallery,
   Value<int> rowid,
 });
 typedef $$PhotosTableUpdateCompanionBuilder = PhotosCompanion Function({
@@ -3006,6 +3061,7 @@ typedef $$PhotosTableUpdateCompanionBuilder = PhotosCompanion Function({
   Value<String> templateId,
   Value<String> metadataJson,
   Value<bool> isImported,
+  Value<bool> syncedToGallery,
   Value<int> rowid,
 });
 
@@ -3107,6 +3163,11 @@ class $$PhotosTableFilterComposer
 
   ColumnFilters<bool> get isImported => $composableBuilder(
     column: $table.isImported,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get syncedToGallery => $composableBuilder(
+    column: $table.syncedToGallery,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -3213,6 +3274,11 @@ class $$PhotosTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<bool> get syncedToGallery => $composableBuilder(
+    column: $table.syncedToGallery,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   $$ProjectsTableOrderingComposer get projectId {
     final $$ProjectsTableOrderingComposer composer = $composerBuilder(
       composer: this,
@@ -3304,6 +3370,11 @@ class $$PhotosTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<bool> get syncedToGallery => $composableBuilder(
+    column: $table.syncedToGallery,
+    builder: (column) => column,
+  );
+
   $$ProjectsTableAnnotationComposer get projectId {
     final $$ProjectsTableAnnotationComposer composer = $composerBuilder(
       composer: this,
@@ -3371,6 +3442,7 @@ class $$PhotosTableTableManager
                 Value<String> templateId = const Value.absent(),
                 Value<String> metadataJson = const Value.absent(),
                 Value<bool> isImported = const Value.absent(),
+                Value<bool> syncedToGallery = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => PhotosCompanion(
                 id: id,
@@ -3388,6 +3460,7 @@ class $$PhotosTableTableManager
                 templateId: templateId,
                 metadataJson: metadataJson,
                 isImported: isImported,
+                syncedToGallery: syncedToGallery,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -3407,6 +3480,7 @@ class $$PhotosTableTableManager
                 required String templateId,
                 required String metadataJson,
                 Value<bool> isImported = const Value.absent(),
+                Value<bool> syncedToGallery = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => PhotosCompanion.insert(
                 id: id,
@@ -3424,6 +3498,7 @@ class $$PhotosTableTableManager
                 templateId: templateId,
                 metadataJson: metadataJson,
                 isImported: isImported,
+                syncedToGallery: syncedToGallery,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

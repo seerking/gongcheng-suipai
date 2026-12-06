@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:drift/drift.dart' show Value;
@@ -93,11 +94,16 @@ class PhotoCapturePipeline {
     bool isImported = false,
     DateTime? overrideShootTime,
     bool syncToGallery = true,
+    bool groupByProject = false,
     double? targetAspectRatio,
     int desiredLandscapeQuarterTurns = 0,
     String weather = '',
+    double? altitude,
+    double? heading,
+    bool timeVerified = false,
     int maxLongSide = 2400,
     int jpegQuality = 92,
+    Uint8List? preloadedSourceBytes,
   }) async {
     final photoId = _uuid.v4();
     final shootTime = overrideShootTime ?? DateTime.now();
@@ -108,7 +114,11 @@ class PhotoCapturePipeline {
     final watermarkedPath =
         await storageService.buildWatermarkedPhotoPath(project.id, photoId);
 
-    await File(sourceFilePath).copy(originalPath);
+    if (preloadedSourceBytes != null) {
+      await File(originalPath).writeAsBytes(preloadedSourceBytes, flush: false);
+    } else {
+      await File(sourceFilePath).copy(originalPath);
+    }
 
     // 2. 构造并固化拍摄瞬间全量业务快照（红线 6）。
     final renderContext = WatermarkRenderContext(
@@ -125,67 +135,41 @@ class PhotoCapturePipeline {
       supervisorUnit: project.supervisorUnit,
       manager: project.manager,
       weather: weather.trim(),
+      altitude: altitude ?? location.altitude,
+      heading: heading ?? location.heading,
+      timeVerified: timeVerified,
       logoPath: project.logoPath,
     );
 
-    // 3. 调用纯 dart:ui PictureRecorder 离屏合成成品图（红线 1、4）。
-    final templateConfig =
-        WatermarkTemplateConfig.fromJsonString(template.configJson);
-    final composeResult = await composer.composeFromFile(
-      sourceImagePath: originalPath,
-      outputImagePath: watermarkedPath,
-      config: templateConfig,
-      renderContext: renderContext,
-      maxLongSide: maxLongSide,
-      jpegQuality: jpegQuality,
-      targetAspectRatio: targetAspectRatio,
-      desiredLandscapeQuarterTurns: desiredLandscapeQuarterTurns,
-    );
-
-    final orientation =
-        composeResult.width > composeResult.height ? 'landscape' : 'portrait';
-
-    // 4. 并行执行：写入 Photos 表、更新 QuickParts 使用频次、同步成品图至系统相册。
-    var synced = false;
+    // 3. 调用纯 dart:ui PictureRecorder 离屏合成成品图（红线 1、4）；
+    //    若已预读原图字节（如相册补打），直接走 composeFromBytes 避免二次整图读盘。
+    late final WatermarkComposeResult composeResult;
     try {
-      await Future.wait([
-        photosDao.insertPhoto(
-          PhotosCompanion.insert(
-            id: photoId,
-            projectId: project.id,
-            partName: Value(partName.trim()),
-            remark: Value(remark.trim()),
-            shootTime: shootTime,
-            wgs84Lat: Value(location.wgs84Lat),
-            wgs84Lng: Value(location.wgs84Lng),
-            addressText: Value(location.addressText),
-            locationSource: Value(location.locationSource),
-            orientation: Value(orientation),
-            originalPath: originalPath,
-            watermarkedPath: Value(watermarkedPath),
-            templateId: template.id,
-            metadataJson: renderContext.toSnapshotJson(),
-            isImported: Value(isImported),
-          ),
-        ),
-        if (partName.trim().isNotEmpty)
-          quickPartsDao
-              .recordUsage(
-                id: _uuid.v4(),
-                projectId: project.id,
-                partName: partName.trim(),
-              )
-              .catchError((_) {}),
-        if (syncToGallery)
-          galleryExportService
-              .syncWatermarkedPhotoToAlbum(
-                watermarkedFilePath: watermarkedPath,
-                projectName: project.name,
-              )
-              .then((value) {
-            synced = value;
-          }),
-      ]);
+      final templateConfig =
+          WatermarkTemplateConfig.fromJsonString(template.configJson);
+      if (preloadedSourceBytes != null) {
+        composeResult = await composer.composeFromBytes(
+          sourceBytes: preloadedSourceBytes,
+          outputImagePath: watermarkedPath,
+          config: templateConfig,
+          renderContext: renderContext,
+          maxLongSide: maxLongSide,
+          jpegQuality: jpegQuality,
+          targetAspectRatio: targetAspectRatio,
+          desiredLandscapeQuarterTurns: desiredLandscapeQuarterTurns,
+        );
+      } else {
+        composeResult = await composer.composeFromFile(
+          sourceImagePath: originalPath,
+          outputImagePath: watermarkedPath,
+          config: templateConfig,
+          renderContext: renderContext,
+          maxLongSide: maxLongSide,
+          jpegQuality: jpegQuality,
+          targetAspectRatio: targetAspectRatio,
+          desiredLandscapeQuarterTurns: desiredLandscapeQuarterTurns,
+        );
+      }
     } catch (_) {
       for (final path in [originalPath, watermarkedPath]) {
         try {
@@ -195,6 +179,77 @@ class PhotoCapturePipeline {
       }
       rethrow;
     }
+
+    final orientation =
+        composeResult.width > composeResult.height ? 'landscape' : 'portrait';
+
+    // 4. 先完成主记录入库，再执行相册导出与频次更新，避免 DB 失败时照片已写入系统相册造成脏状态。
+    var synced = !syncToGallery;
+    try {
+      await photosDao.insertPhoto(
+        PhotosCompanion.insert(
+          id: photoId,
+          projectId: project.id,
+          partName: Value(partName.trim()),
+          remark: Value(remark.trim()),
+          shootTime: shootTime,
+          wgs84Lat: Value(location.wgs84Lat),
+          wgs84Lng: Value(location.wgs84Lng),
+          addressText: Value(location.addressText),
+          locationSource: Value(location.locationSource),
+          orientation: Value(orientation),
+          originalPath: originalPath,
+          watermarkedPath: Value(watermarkedPath),
+          templateId: template.id,
+          metadataJson: renderContext.toSnapshotJson(),
+          isImported: Value(isImported),
+          syncedToGallery: Value(!syncToGallery),
+        ),
+      );
+    } catch (_) {
+      for (final path in [originalPath, watermarkedPath]) {
+        try {
+          final f = File(path);
+          if (await f.exists()) await f.delete();
+        } catch (_) {}
+      }
+      rethrow;
+    }
+
+    await Future.wait([
+      if (partName.trim().isNotEmpty)
+        quickPartsDao
+            .recordUsage(
+              id: _uuid.v4(),
+              projectId: project.id,
+              partName: partName.trim(),
+            )
+            .catchError((_) {}),
+      if (syncToGallery)
+        galleryExportService
+            .syncWatermarkedPhotoToAlbum(
+              watermarkedFilePath: watermarkedPath,
+              projectName: project.name,
+              shootTime: shootTime,
+              groupByProject: groupByProject,
+              partName: partName,
+            )
+            .then((value) async {
+          synced = value;
+          if (value) {
+            try {
+              await photosDao.updatePhoto(
+                PhotosCompanion(
+                  id: Value(photoId),
+                  syncedToGallery: const Value(true),
+                ),
+              );
+            } catch (_) {}
+          }
+        }).catchError((_) {
+          synced = false;
+        }),
+    ]);
 
     // 清理相机临时缓存文件（相册导入文件不删除）。
     if (!isImported && sourceFilePath != originalPath) {
@@ -211,7 +266,7 @@ class PhotoCapturePipeline {
       originalPath: originalPath,
       watermarkedPath: watermarkedPath,
       elapsedMs: composeResult.elapsedMs,
-      syncedToGallery: synced,
+      syncedToGallery: syncToGallery ? synced : false,
     );
   }
 
@@ -223,9 +278,12 @@ class PhotoCapturePipeline {
     required String partName,
     required String remark,
     bool syncToGallery = true,
+    bool groupByProject = false,
     AddressDetailLevel addressDetailLevel = AddressDetailLevel.standard,
     int maxLongSide = 2400,
     int jpegQuality = 92,
+    DateTime? forcedShootTime,
+    bool timeVerified = false,
     void Function(int current, int total)? onProgress,
   }) async {
     final successes = <CapturePipelineResult>[];
@@ -302,10 +360,13 @@ class PhotoCapturePipeline {
           remark: remark,
           location: location,
           isImported: true,
-          overrideShootTime: exif.shootTime ?? DateTime.now(),
+          overrideShootTime: forcedShootTime ?? exif.shootTime ?? DateTime.now(),
+          timeVerified: forcedShootTime != null && timeVerified,
           syncToGallery: syncToGallery,
+          groupByProject: groupByProject,
           maxLongSide: maxLongSide,
           jpegQuality: jpegQuality,
+          preloadedSourceBytes: bytes,
         );
         successes.add(res);
       } catch (e) {

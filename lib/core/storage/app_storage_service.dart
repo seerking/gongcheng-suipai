@@ -231,6 +231,88 @@ class AppStorageService {
     }
   }
 
+  /// 统计私有目录占用（原图、成品缓存、备份）。
+  Future<PrivateStorageStats> calculateStorageStats() async {
+    var originalBytes = 0;
+    var originalCount = 0;
+    var watermarkedBytes = 0;
+    var watermarkedCount = 0;
+    var backupBytes = 0;
+
+    final projectsRoot = await getProjectsRootDirectory();
+    if (await projectsRoot.exists()) {
+      await for (final entity in projectsRoot.list(recursive: true, followLinks: false)) {
+        if (entity is! File) continue;
+        try {
+          final size = await entity.length();
+          final parentName = p.basename(p.dirname(entity.path));
+          if (parentName == originalFolderName) {
+            originalBytes += size;
+            originalCount += 1;
+          } else if (parentName == watermarkedFolderName) {
+            watermarkedBytes += size;
+            watermarkedCount += 1;
+          }
+        } catch (_) {}
+      }
+    }
+
+    final backupDir = await getBackupDirectory();
+    if (await backupDir.exists()) {
+      await for (final entity in backupDir.list(recursive: false, followLinks: false)) {
+        if (entity is! File) continue;
+        try {
+          backupBytes += await entity.length();
+        } catch (_) {}
+      }
+    }
+
+    return PrivateStorageStats(
+      originalBytes: originalBytes,
+      originalCount: originalCount,
+      watermarkedBytes: watermarkedBytes,
+      watermarkedCount: watermarkedCount,
+      backupBytes: backupBytes,
+    );
+  }
+
+  /// 仅清理私有 `watermarked/` 成品缓存（严格遵守红线 6：绝不触碰 `original/` 无水印原图）。
+  /// 返回实际删除文件数量。
+  Future<int> cleanupWatermarkedCache({Duration? olderThan}) async {
+    final projectsRoot = await getProjectsRootDirectory();
+    if (!await projectsRoot.exists()) return 0;
+    final cutoff = olderThan != null ? DateTime.now().subtract(olderThan) : null;
+    var deleted = 0;
+    await for (final entity in projectsRoot.list(recursive: true, followLinks: false)) {
+      if (entity is! File) continue;
+      if (p.basename(p.dirname(entity.path)) != watermarkedFolderName) continue;
+      try {
+        if (cutoff != null) {
+          final modified = await entity.lastModified();
+          if (!modified.isBefore(cutoff)) continue;
+        }
+        await entity.delete();
+        deleted += 1;
+      } catch (_) {}
+    }
+    return deleted;
+  }
+
+  /// 安全删除指定文件（仅限私有 `Projects/` 目录内）。
+  Future<bool> deleteProjectPhotoFileIfWithinProjects(String path) async {
+    if (path.trim().isEmpty) return false;
+    final projectsRoot = await getProjectsRootDirectory();
+    final normalizedRoot = p.normalize(projectsRoot.path);
+    final normalizedTarget = p.normalize(path);
+    if (!p.isWithin(normalizedRoot, normalizedTarget)) return false;
+    final file = File(normalizedTarget);
+    if (await file.exists()) {
+      await file.delete();
+      return true;
+    }
+    return false;
+  }
+
   Future<Directory> _ensureSubDir(Directory parent, String name) async {
     final dir = Directory(p.join(parent.path, name));
     if (!await dir.exists()) {
@@ -242,6 +324,25 @@ class AppStorageService {
   String _sanitizeSegment(String value) {
     return value.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
   }
+}
+
+/// 私有目录磁盘占用统计快照。
+class PrivateStorageStats {
+  const PrivateStorageStats({
+    required this.originalBytes,
+    required this.originalCount,
+    required this.watermarkedBytes,
+    required this.watermarkedCount,
+    required this.backupBytes,
+  });
+
+  final int originalBytes;
+  final int originalCount;
+  final int watermarkedBytes;
+  final int watermarkedCount;
+  final int backupBytes;
+
+  int get totalBytes => originalBytes + watermarkedBytes + backupBytes;
 }
 
 final appStorageServiceProvider = Provider<AppStorageService>((ref) {

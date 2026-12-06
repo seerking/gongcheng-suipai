@@ -240,11 +240,12 @@ class WatermarkComposer {
       logoCodec?.dispose();
       logoCodec = null;
 
-      // 4. 输出成品文件（Android 走原生高速 JPEG 编码，非 Android/测试环境回退 PNG）。
+      // 4. 输出成品文件（Android 走原生 mmap + Bitmap 高速 JPEG 编码并回写 EXIF，非 Android/测试环境回退 PNG）。
       await _writeComposedImage(
         image: composedImage,
         outputPath: outputImagePath,
         jpegQuality: jpegQuality,
+        renderContext: renderContext,
       );
 
       stopwatch.stop();
@@ -337,6 +338,7 @@ class WatermarkComposer {
           paragraph,
           ui.Offset(0, height * 0.12),
         );
+        paragraph.dispose();
       }
 
       picture = recorder.endRecording();
@@ -356,6 +358,7 @@ class WatermarkComposer {
     required ui.Image image,
     required String outputPath,
     required int jpegQuality,
+    required WatermarkRenderContext renderContext,
   }) async {
     final outFile = File(outputPath);
     if (!await outFile.parent.exists()) {
@@ -363,24 +366,69 @@ class WatermarkComposer {
     }
 
     if (Platform.isAndroid) {
+      final width = image.width;
+      final height = image.height;
       final rgbaData =
           await image.toByteData(format: ui.ImageByteFormat.rawRgba);
       if (rgbaData == null) {
         throw StateError('Failed to extract RGBA bytes from composed image.');
       }
+
+      final exifArgs = <String, Object?>{
+        'shootTimeMs': renderContext.shootTime.millisecondsSinceEpoch,
+        if (renderContext.wgs84Lat != null && renderContext.wgs84Lng != null) ...{
+          'wgs84Lat': renderContext.wgs84Lat,
+          'wgs84Lng': renderContext.wgs84Lng,
+        },
+      };
+
+      // 优先通过临时 RGBA 文件交接给 Android 原生 FileChannel.map，避免 27MB 跨端 MethodChannel
+      // 与 JVM ByteArray 双重拷贝导致的 >100MB 内存尖峰。
+      final tempRgbaFile = File('$outputPath.rgba.tmp');
+      try {
+        final view = rgbaData.buffer.asUint8List(
+          rgbaData.offsetInBytes,
+          rgbaData.lengthInBytes,
+        );
+        await tempRgbaFile.writeAsBytes(view, flush: false);
+
+        await _encoderChannel.invokeMethod<String>(
+          'encodeRgbaFileToJpeg',
+          <String, Object?>{
+            'rgbaPath': tempRgbaFile.path,
+            'width': width,
+            'height': height,
+            'quality': jpegQuality,
+            'outputPath': outputPath,
+            ...exifArgs,
+          },
+        );
+        return;
+      } on MissingPluginException {
+        // 单元测试或旧原生端：继续尝试旧通道或回退 PNG
+      } on PlatformException {
+        // 回退下方兜底
+      } finally {
+        try {
+          if (await tempRgbaFile.exists()) {
+            await tempRgbaFile.delete();
+          }
+        } catch (_) {}
+      }
+
       try {
         await _encoderChannel.invokeMethod<String>(
           'encodeRgbaToJpeg',
           <String, Object?>{
-            // ByteData 可能是底层缓冲的视图，按 offset/length 切片避免传错起始字节。
             'rgbaBytes': rgbaData.buffer.asUint8List(
               rgbaData.offsetInBytes,
               rgbaData.lengthInBytes,
             ),
-            'width': image.width,
-            'height': image.height,
+            'width': width,
+            'height': height,
             'quality': jpegQuality,
             'outputPath': outputPath,
+            ...exifArgs,
           },
         );
         return;

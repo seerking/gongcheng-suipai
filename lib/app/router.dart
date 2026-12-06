@@ -5,6 +5,10 @@ import '../features/home/home_page.dart';
 import '../features/project/watermark_info_page.dart';
 import '../features/settings/settings_page.dart';
 
+/// 全局路由观察者（用于相机页精确感知栈顶路由状态，避免非相机页劫持硬件音量键）。
+final RouteObserver<ModalRoute<void>> appRouteObserver =
+    RouteObserver<ModalRoute<void>>();
+
 /// 应用路由名称与路由生成器。
 class AppRoutes {
   AppRoutes._();

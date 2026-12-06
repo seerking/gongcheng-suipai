@@ -26,6 +26,7 @@ class EngineeringSnapshotApp extends StatelessWidget {
         ),
       ),
       initialRoute: AppRoutes.home,
+      navigatorObservers: <NavigatorObserver>[appRouteObserver],
       onGenerateRoute: AppRouter.onGenerateRoute,
     );
   }

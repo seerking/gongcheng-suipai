@@ -21,6 +21,8 @@ class LocationResult {
   const LocationResult({
     this.wgs84Lat,
     this.wgs84Lng,
+    this.altitude,
+    this.heading,
     required this.addressText,
     required this.locationSource,
     this.structuredAddress,
@@ -31,6 +33,8 @@ class LocationResult {
 
   final double? wgs84Lat;
   final double? wgs84Lng;
+  final double? altitude;
+  final double? heading;
   final String addressText;
   final String locationSource;
 
@@ -45,6 +49,8 @@ class _CachedPosition {
   const _CachedPosition({
     required this.lat,
     required this.lng,
+    this.altitude,
+    this.heading,
     required this.accuracy,
     required this.addressText,
     this.structuredAddress,
@@ -53,6 +59,8 @@ class _CachedPosition {
 
   final double lat;
   final double lng;
+  final double? altitude;
+  final double? heading;
   final double accuracy;
   final String addressText;
   final GeocodedAddress? structuredAddress;
@@ -82,6 +90,22 @@ class LocationService {
   final DateTime Function() _clock;
 
   _CachedPosition? _cache;
+
+  static double? _extractValidAltitude(Position p) {
+    if (!p.altitude.isFinite) return null;
+    // 部分网络定位固定返回 altitude=0 且 altitudeAccuracy=0，仅在有高度精度或非零有效值时采用。
+    if (p.altitude == 0.0 && p.altitudeAccuracy <= 0.0) return null;
+    if (p.altitude < -500.0 || p.altitude > 12000.0) return null;
+    return p.altitude;
+  }
+
+  static double? _extractValidHeading(Position p) {
+    if (!p.heading.isFinite || p.heading < 0 || p.heading > 360) return null;
+    if (p.heading == 0.0 && p.headingAccuracy <= 0.0 && p.speed <= 0.1) {
+      return null;
+    }
+    return p.heading % 360.0;
+  }
 
   static String _formatResolved(
     GeocodedAddress? structured,
@@ -123,15 +147,25 @@ class LocationService {
           position = await livePositionFetcher!().timeout(budget);
         }
       } else {
-        final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+        final serviceBudget = remainingBudget();
+        final serviceEnabled = serviceBudget > Duration.zero
+            ? await Geolocator.isLocationServiceEnabled().timeout(serviceBudget)
+            : false;
         if (!serviceEnabled) {
           serviceDisabled = true;
           failureReason = '手机未开启系统定位（GPS）开关';
         } else {
-          var permission = await Geolocator.checkPermission();
+          final checkBudget = remainingBudget();
+          var permission = checkBudget > Duration.zero
+              ? await Geolocator.checkPermission().timeout(checkBudget)
+              : LocationPermission.denied;
           if (permission == LocationPermission.denied &&
               requestPermissionIfNeeded) {
-            permission = await Geolocator.requestPermission();
+            final reqBudget = remainingBudget();
+            if (reqBudget > Duration.zero) {
+              permission =
+                  await Geolocator.requestPermission().timeout(reqBudget);
+            }
           }
           if (permission == LocationPermission.denied ||
               permission == LocationPermission.deniedForever) {
@@ -147,6 +181,8 @@ class LocationService {
       }
 
       if (position != null) {
+        final alt = _extractValidAltitude(position);
+        final hdg = _extractValidHeading(position);
         final geocodeBudget = remainingBudget();
         GeocodedAddress? structured;
         if (geocodeBudget > Duration.zero) {
@@ -161,6 +197,8 @@ class LocationService {
           _cache = _CachedPosition(
             lat: position.latitude,
             lng: position.longitude,
+            altitude: alt,
+            heading: hdg,
             accuracy: position.accuracy,
             addressText: trimmedAddr,
             structuredAddress: structured,
@@ -170,6 +208,8 @@ class LocationService {
           return LocationResult(
             wgs84Lat: position.latitude,
             wgs84Lng: position.longitude,
+            altitude: alt,
+            heading: hdg,
             addressText: trimmedAddr,
             structuredAddress: structured,
             locationSource: LocationSourceType.liveGps,
@@ -179,6 +219,8 @@ class LocationService {
           return LocationResult(
             wgs84Lat: position.latitude,
             wgs84Lng: position.longitude,
+            altitude: alt,
+            heading: hdg,
             addressText: preset,
             locationSource: LocationSourceType.projectPreset,
             failureReason: '逆地理编码未返回地址，已使用项目预设地址',
@@ -187,6 +229,8 @@ class LocationService {
         return LocationResult(
           wgs84Lat: position.latitude,
           wgs84Lng: position.longitude,
+          altitude: alt,
+          heading: hdg,
           addressText: '仅定位坐标（地址解析超时）',
           locationSource: LocationSourceType.liveGps,
         );
@@ -213,6 +257,8 @@ class LocationService {
       return LocationResult(
         wgs84Lat: cached.lat,
         wgs84Lng: cached.lng,
+        altitude: cached.altitude,
+        heading: cached.heading,
         addressText:
             cachedFormatted.isNotEmpty ? cachedFormatted : cached.addressText,
         structuredAddress: cached.structuredAddress,
@@ -236,6 +282,8 @@ class LocationService {
             ? coarseCacheMaxAge
             : cacheMaxAge;
         if (age <= maxAge) {
+          final alt = _extractValidAltitude(sysLast);
+          final hdg = _extractValidHeading(sysLast);
           final geocodeBudget = remainingBudget();
           GeocodedAddress? structured;
           if (geocodeBudget > Duration.zero) {
@@ -250,6 +298,8 @@ class LocationService {
             return LocationResult(
               wgs84Lat: sysLast.latitude,
               wgs84Lng: sysLast.longitude,
+              altitude: alt,
+              heading: hdg,
               addressText: trimmedAddr,
               structuredAddress: structured,
               locationSource: LocationSourceType.cachedGps,
@@ -259,6 +309,8 @@ class LocationService {
             return LocationResult(
               wgs84Lat: sysLast.latitude,
               wgs84Lng: sysLast.longitude,
+              altitude: alt,
+              heading: hdg,
               addressText: preset,
               locationSource: LocationSourceType.projectPreset,
               failureReason: failureReason ?? '缓存定位逆地理失败，已使用项目预设地址',
@@ -267,6 +319,8 @@ class LocationService {
           return LocationResult(
             wgs84Lat: sysLast.latitude,
             wgs84Lng: sysLast.longitude,
+            altitude: alt,
+            heading: hdg,
             addressText: '仅缓存坐标（地址解析超时）',
             locationSource: LocationSourceType.cachedGps,
           );

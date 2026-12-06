@@ -1,13 +1,19 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/storage/app_storage_service.dart';
+import '../../core/time/trusted_time_service.dart';
 import '../../core/update/app_update_service.dart';
 import '../../shared/update_dialog.dart';
+import '../photo/photo_records_page.dart';
 import 'app_settings_service.dart';
 import 'config_transfer_service.dart';
+import 'storage_governance_service.dart';
 
-/// 设置页：配置导出/导入（同事一键同步水印配置）、应用版本在线升级与关于信息。
+/// 设置页：配置导出/导入（同事一键同步水印配置）、拍摄设置、存储治理、应用版本在线升级与关于信息。
 class SettingsPage extends ConsumerStatefulWidget {
   const SettingsPage({super.key});
 
@@ -19,12 +25,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   String _currentVersion = '...';
   bool _checkingUpdate = false;
   bool _transferring = false;
+  bool _syncingClock = false;
+  bool _cleaningStorage = false;
   String? _updateHint;
+  PrivateStorageStats? _storageStats;
 
   @override
   void initState() {
     super.initState();
     _loadVersion();
+    _loadStorageStats();
   }
 
   Future<void> _loadVersion() async {
@@ -33,6 +43,140 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     setState(() {
       _currentVersion = v;
     });
+  }
+
+  Future<void> _loadStorageStats() async {
+    try {
+      final stats = await ref.read(storageGovernanceServiceProvider).getStats();
+      if (!mounted) return;
+      setState(() => _storageStats = stats);
+    } catch (_) {}
+  }
+
+  String _formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    final kb = bytes / 1024;
+    if (kb < 1024) return '${kb.toStringAsFixed(1)} KB';
+    final mb = kb / 1024;
+    if (mb < 1024) return '${mb.toStringAsFixed(1)} MB';
+    return '${(mb / 1024).toStringAsFixed(2)} GB';
+  }
+
+  Future<void> _syncTrustedClock() async {
+    if (_syncingClock) return;
+    setState(() => _syncingClock = true);
+    try {
+      final ok = await ref.read(trustedTimeServiceProvider).sync(force: true);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? '网络校时成功，已建立防篡改单调时钟锚点'
+                : '当前离线或校时超时，将暂用本机时间并在联网后自动校时',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _syncingClock = false);
+    }
+  }
+
+  Future<void> _cleanupWatermarkedCache() async {
+    if (_cleaningStorage) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('清理成品缓存？'),
+        content: const Text(
+          '仅清理应用私有目录中的水印成品缓存；无水印原图及已保存至系统相册的照片均会完整保留。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认清理'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _cleaningStorage = true);
+    try {
+      final result = await ref
+          .read(storageGovernanceServiceProvider)
+          .cleanupWatermarkedCache();
+      await _loadStorageStats();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '已清理 ${result.deletedFiles} 个成品缓存文件，释放 ${_formatBytes(result.freedBytes)}（原图完整保留）',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('清理成品缓存失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _cleaningStorage = false);
+    }
+  }
+
+  Future<void> _cleanupSyncedPrivatePhotos() async {
+    if (_cleaningStorage) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('清理已同步私有原图？'),
+        content: const Text(
+          '将清理已成功同步至系统相册的私有原图与缓存文件；尚未同步到系统相册的照片将自动跳过保护，不会删除。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认清理'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _cleaningStorage = true);
+    try {
+      final result = await ref
+          .read(storageGovernanceServiceProvider)
+          .cleanupSyncedPrivatePhotos();
+      await _loadStorageStats();
+      if (!mounted) return;
+      final skippedHint = result.skippedUnsynced > 0
+          ? '，已跳过 ${result.skippedUnsynced} 张未同步相册照片'
+          : '';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '已清理 ${result.deletedFiles} 个私有文件，释放 ${_formatBytes(result.freedBytes)}$skippedHint',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('清理已同步原图失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _cleaningStorage = false);
+    }
   }
 
   Future<void> _exportAndShareFile() async {
@@ -408,6 +552,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             builder: (context) {
               final settings = ref.watch(appSettingsProvider);
               final notifier = ref.read(appSettingsProvider.notifier);
+              final timeSynced = ref.read(trustedTimeServiceProvider).isSynced;
               return Card(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -427,8 +572,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       title: const Text('成片画质与分辨率'),
                       subtitle: Text(
                         settings.photoQualityPreset == 'standard'
-                            ? '标准（1920px · 快拍省空间）'
-                            : '高清（3000px · 工程存档）',
+                            ? '标准（${AppSettingsModel.standardMaxLongSide}px · 快拍省空间）'
+                            : '高清（${AppSettingsModel.highMaxLongSide}px · 工程存档）',
                       ),
                       trailing: SegmentedButton<String>(
                         segments: const [
@@ -446,9 +591,33 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       ),
                     ),
                     SwitchListTile(
+                      secondary: const Icon(Icons.folder_copy_outlined),
+                      title: const Text('按工程名分相册目录'),
+                      subtitle: const Text(
+                        '开启后归档至 DCIM/工程记录/<项目名>/ 并附部位前缀；关闭时写入系统「相机」相册',
+                      ),
+                      value: settings.gallerySubfolderByProject,
+                      onChanged: (v) {
+                        notifier.updateSettings(
+                          settings.copyWith(gallerySubfolderByProject: v),
+                        );
+                      },
+                    ),
+                    SwitchListTile(
+                      secondary: const Icon(Icons.grid_on_outlined),
+                      title: const Text('取景九宫格辅助线'),
+                      subtitle: const Text('拍照取景时叠加三分构图辅助线，不写入成片'),
+                      value: settings.showGridLines,
+                      onChanged: (v) {
+                        notifier.updateSettings(
+                          settings.copyWith(showGridLines: v),
+                        );
+                      },
+                    ),
+                    SwitchListTile(
                       secondary: const Icon(Icons.volume_up_outlined),
                       title: const Text('音量键拍照'),
-                      subtitle: const Text('支持使用手机物理音量键充当快门'),
+                      subtitle: const Text('仅在拍照页前台生效，进入设置或后台时自动恢复系统音量调节'),
                       value: settings.volumeKeyShutter,
                       onChanged: (v) {
                         notifier.updateSettings(
@@ -469,16 +638,182 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     ),
                     SwitchListTile(
                       secondary: const Icon(Icons.verified_user_outlined),
-                      title: const Text('防篡改时间校验'),
-                      subtitle: const Text('强制使用真实系统时间，禁止手动修改拍摄时间'),
+                      title: const Text('防篡改网络校时'),
+                      subtitle: Text(
+                        settings.enforceRealTime
+                            ? (timeSynced
+                                ? '已校时（HTTP 网络时间 + 单调时钟锚定，相册补打同步禁用 EXIF 时间）'
+                                : '未校时（离线回退本机时间，联网后自动校时）')
+                            : '开启后使用网络时间与单调时钟防系统改表，且相册补打强制使用当前可信时间',
+                      ),
                       value: settings.enforceRealTime,
                       onChanged: (v) {
                         notifier.updateSettings(
                           settings.copyWith(enforceRealTime: v),
                         );
+                        if (v) {
+                          unawaited(_syncTrustedClock());
+                        }
                       },
                     ),
+                    if (settings.enforceRealTime)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton.icon(
+                            onPressed: _syncingClock ? null : _syncTrustedClock,
+                            icon: const Icon(Icons.sync, size: 16),
+                            label: Text(_syncingClock ? '校时中...' : '立即网络校时'),
+                          ),
+                        ),
+                      ),
                   ],
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 12),
+
+          // 1.7 拍摄记录与无损重打入口
+          Card(
+            child: ListTile(
+              leading: Icon(
+                Icons.photo_library_outlined,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              title: const Text('拍摄记录与无损重打'),
+              subtitle: const Text('按工程/日期查看已拍照片、对比原图、无损重打水印与补同步相册'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                await Navigator.of(context).push<void>(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const PhotoRecordsPage(),
+                  ),
+                );
+                await _loadStorageStats();
+              },
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // 1.8 私有存储空间治理（P0-5）
+          Builder(
+            builder: (context) {
+              final settings = ref.watch(appSettingsProvider);
+              final notifier = ref.read(appSettingsProvider.notifier);
+              final stats = _storageStats;
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Icon(
+                            Icons.storage_outlined,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '私有存储空间管理',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            tooltip: '刷新占用统计',
+                            icon: const Icon(Icons.refresh, size: 18),
+                            onPressed: _cleaningStorage ? null : _loadStorageStats,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      if (stats == null)
+                        const Text('正在统计私有目录占用...')
+                      else ...<Widget>[
+                        Text(
+                          '私有总占用：${_formatBytes(stats.totalBytes)}',
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '无水印原图：${stats.originalCount} 张（${_formatBytes(stats.originalBytes)}） · '
+                          '成品缓存：${stats.watermarkedCount} 张（${_formatBytes(stats.watermarkedBytes)}）'
+                          '${stats.backupBytes > 0 ? " · 配置备份：${_formatBytes(stats.backupBytes)}" : ""}',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                              ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      Text(
+                        '已同步相册的私有副本自动清理周期',
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w500,
+                            ),
+                      ),
+                      const SizedBox(height: 6),
+                      SizedBox(
+                        width: double.infinity,
+                        child: SegmentedButton<int>(
+                          segments: const <ButtonSegment<int>>[
+                            ButtonSegment<int>(value: 0, label: Text('永久保留')),
+                            ButtonSegment<int>(value: 30, label: Text('30 天')),
+                            ButtonSegment<int>(value: 7, label: Text('7 天')),
+                          ],
+                          selected: <int>{settings.privateRetentionDays},
+                          onSelectionChanged: (selection) {
+                            notifier.updateSettings(
+                              settings.copyWith(
+                                privateRetentionDays: selection.first,
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        '仅对已成功写入系统相册的照片执行自动清理，未同步相册的照片始终保留。',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color:
+                                  Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _cleaningStorage
+                                  ? null
+                                  : _cleanupWatermarkedCache,
+                              icon: const Icon(
+                                Icons.cleaning_services_outlined,
+                                size: 17,
+                              ),
+                              label: const Text('清理成品缓存'),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: FilledButton.tonalIcon(
+                              onPressed: _cleaningStorage
+                                  ? null
+                                  : _cleanupSyncedPrivatePhotos,
+                              icon: const Icon(
+                                Icons.delete_sweep_outlined,
+                                size: 17,
+                              ),
+                              label: const Text('清理已同步原图'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               );
             },

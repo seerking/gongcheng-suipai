@@ -42,6 +42,7 @@ class Photos extends Table {
   TextColumn get templateId => text()();
   TextColumn get metadataJson => text()();
   BoolColumn get isImported => boolean().withDefault(const Constant(false))();
+  BoolColumn get syncedToGallery => boolean().withDefault(const Constant(true))();
 
   @override
   Set<Column<Object>> get primaryKey => {id};

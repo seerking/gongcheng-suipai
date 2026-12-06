@@ -166,30 +166,20 @@ class _AppUpdateDialogState extends ConsumerState<_AppUpdateDialog>
     }
   }
 
-  /// 校验已下载 APK 的完整性：清单声明了大小时必须完全一致，否则删除并要求重下。
+  /// 校验已下载 APK 的完整性（文件大小 + SHA-256 摘要）；不一致时删除并要求重下。
   Future<bool> _verifyDownloadedApk(String apkPath) async {
-    final file = File(apkPath);
-    if (!await file.exists()) {
-      if (mounted) {
-        setState(() {
-          _statusError = '安装包文件已丢失，请重新下载。';
-        });
-      }
-      return false;
-    }
-    final expected = widget.release.apkSizeBytes;
-    if (expected <= 0) return true;
-
-    final actual = await file.length();
-    if (actual == expected) return true;
+    final error = await AppUpdateService.verifyApkFile(apkPath, widget.release);
+    if (error == null) return true;
 
     try {
-      await file.delete();
+      final file = File(apkPath);
+      if (await file.exists()) {
+        await file.delete();
+      }
     } catch (_) {}
     if (mounted) {
       setState(() {
-        _statusError =
-            '安装包不完整（已下载 ${_formatBytes(actual)}，应为 ${_formatBytes(expected)}），已删除，请重新下载。';
+        _statusError = error;
       });
     }
     return false;
