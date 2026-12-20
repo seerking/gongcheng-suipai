@@ -209,7 +209,7 @@ class WatermarkLayout {
   factory WatermarkLayout.portraitDefaults() => const WatermarkLayout(
         anchor: WatermarkAnchor.bottomLeft,
         x: 0.03,
-        y: 0.68,
+        y: 0.96,
         maxWidth: 0.86,
         scale: 1.0,
         opacity: 1.0,
@@ -218,7 +218,7 @@ class WatermarkLayout {
   factory WatermarkLayout.landscapeDefaults() => const WatermarkLayout(
         anchor: WatermarkAnchor.bottomLeft,
         x: 0.02,
-        y: 0.62,
+        y: 0.96,
         maxWidth: 0.47,
         scale: 0.95,
         opacity: 1.0,

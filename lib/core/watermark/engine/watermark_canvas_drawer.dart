@@ -474,8 +474,10 @@ class WatermarkCanvasDrawer {
       case WatermarkAnchor.topRight:
       case WatermarkAnchor.centerRight:
       case WatermarkAnchor.bottomRight:
-        if (layout.x <= 0.04 || left + panelSize.width > canvasSize.width) {
+        if (layout.x <= 0.04) {
           left = maxLeft;
+        } else {
+          left = canvasSize.width * layout.x - panelSize.width;
         }
         break;
       case WatermarkAnchor.topLeft:
@@ -493,8 +495,10 @@ class WatermarkCanvasDrawer {
       case WatermarkAnchor.bottomLeft:
       case WatermarkAnchor.bottomCenter:
       case WatermarkAnchor.bottomRight:
-        if (layout.y <= 0.04 || top + panelSize.height > canvasSize.height) {
+        if (layout.y <= 0.04) {
           top = maxTop;
+        } else {
+          top = canvasSize.height * layout.y - panelSize.height;
         }
         break;
       case WatermarkAnchor.topLeft:
