@@ -38,7 +38,9 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
   // 手势拖动/双指缩放临时基准值（在 onScaleEnd 统一压入撤销栈）
   WatermarkLayout? _layoutAtGestureStart;
   Size _previewCanvasSize = const Size(300, 400);
+  double _dragMinNormX = 0.0;
   double _dragMaxNormX = 1.0;
+  double _dragMinNormY = 0.0;
   double _dragMaxNormY = 1.0;
 
   static const List<String> _bgColorPresets = <String>[
@@ -154,10 +156,9 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
         : source.copyWith(portraitLayout: nextLayout);
   }
 
-  /// 基于当前渲染画布测量水印实际左上角及可移动范围，避免从居中/贴边锚点切换为自由坐标时瞬移或死区。
-  ({double x, double y, double maxX, double maxY}) _measureActualOrigin(
-    Size canvasSize,
-  ) {
+  /// 基于当前渲染画布测量水印当前锚点对应的参考边坐标及可移动范围。
+  ({double x, double y, double minX, double maxX, double minY, double maxY})
+      _measureAnchorPoint(Size canvasSize, WatermarkAnchor anchor) {
     final safeSize = (canvasSize.width > 0 && canvasSize.height > 0)
         ? canvasSize
         : (_isLandscape ? const Size(400, 300) : const Size(300, 400));
@@ -169,13 +170,36 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
       context: previewCtx,
       hasLogoImage: hasLogo,
     );
-    final maxX =
-        ((safeSize.width - bounds.rect.width) / safeSize.width).clamp(0.0, 1.0);
-    final maxY = ((safeSize.height - bounds.rect.height) / safeSize.height)
-        .clamp(0.0, 1.0);
-    final actualX = (bounds.rect.left / safeSize.width).clamp(0.0, maxX);
-    final actualY = (bounds.rect.top / safeSize.height).clamp(0.0, maxY);
-    return (x: actualX, y: actualY, maxX: maxX, maxY: maxY);
+    final isRight = anchor == WatermarkAnchor.topRight ||
+        anchor == WatermarkAnchor.centerRight ||
+        anchor == WatermarkAnchor.bottomRight;
+    final isBottom = anchor == WatermarkAnchor.bottomLeft ||
+        anchor == WatermarkAnchor.bottomCenter ||
+        anchor == WatermarkAnchor.bottomRight;
+
+    final wNorm = (bounds.rect.width / safeSize.width).clamp(0.0, 1.0);
+    final hNorm = (bounds.rect.height / safeSize.height).clamp(0.0, 1.0);
+
+    final minX = isRight ? wNorm : 0.0;
+    final maxX = isRight ? 1.0 : (1.0 - wNorm).clamp(0.0, 1.0);
+    final minY = isBottom ? hNorm : 0.0;
+    final maxY = isBottom ? 1.0 : (1.0 - hNorm).clamp(0.0, 1.0);
+
+    final rawX = isRight
+        ? bounds.rect.right / safeSize.width
+        : bounds.rect.left / safeSize.width;
+    final rawY = isBottom
+        ? bounds.rect.bottom / safeSize.height
+        : bounds.rect.top / safeSize.height;
+
+    return (
+      x: rawX.clamp(minX, maxX),
+      y: rawY.clamp(minY, maxY),
+      minX: minX,
+      maxX: maxX,
+      minY: minY,
+      maxY: maxY,
+    );
   }
 
   void _applyNineGridAnchor(WatermarkAnchor anchor) {
@@ -213,11 +237,12 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
   }
 
   void _nudgePosition(double dx, double dy) {
-    final measured = _measureActualOrigin(_previewCanvasSize);
+    final anchor = _activeLayout.anchor;
+    final measured = _measureAnchorPoint(_previewCanvasSize, anchor);
     final nextLayout = _activeLayout.copyWith(
-      anchor: WatermarkAnchor.topLeft,
-      x: (measured.x + dx).clamp(0.0, measured.maxX),
-      y: (measured.y + dy).clamp(0.0, measured.maxY),
+      anchor: anchor,
+      x: (measured.x + dx).clamp(measured.minX, measured.maxX),
+      y: (measured.y + dy).clamp(measured.minY, measured.maxY),
     );
     _commitConfig(_replaceActiveLayout(_workingConfig, nextLayout));
   }
@@ -408,13 +433,17 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
                           onScaleStart: (_) {
-                            final measured = _measureActualOrigin(
+                            final anchor = _activeLayout.anchor;
+                            final measured = _measureAnchorPoint(
                               _previewCanvasSize,
+                              anchor,
                             );
+                            _dragMinNormX = measured.minX;
                             _dragMaxNormX = measured.maxX;
+                            _dragMinNormY = measured.minY;
                             _dragMaxNormY = measured.maxY;
                             _layoutAtGestureStart = _activeLayout.copyWith(
-                              anchor: WatermarkAnchor.topLeft,
+                              anchor: anchor,
                               x: measured.x,
                               y: measured.y,
                             );
@@ -424,16 +453,16 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
                             if (start == null) return;
                             final cur = _activeLayout;
 
-                            // 红线 3：单指拖拽平移，双指缩放，基于真实左上角坐标移动并钳制在画布内
+                            // 红线 3：单指拖拽平移，双指缩放，基于当前锚点参考边坐标移动并钳制在画布内
                             if (details.pointerCount == 1 ||
                                 details.scale == 1.0) {
                               if (details.focalPointDelta == Offset.zero) {
                                 return;
                               }
-                              final baseX = cur.anchor == WatermarkAnchor.topLeft
+                              final baseX = cur.anchor == start.anchor
                                   ? cur.x
                                   : start.x;
-                              final baseY = cur.anchor == WatermarkAnchor.topLeft
+                              final baseY = cur.anchor == start.anchor
                                   ? cur.y
                                   : start.y;
                               final dxNorm = details.focalPointDelta.dx /
@@ -441,9 +470,11 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
                               final dyNorm = details.focalPointDelta.dy /
                                   constraints.maxHeight;
                               final nextLayout = cur.copyWith(
-                                anchor: WatermarkAnchor.topLeft,
-                                x: (baseX + dxNorm).clamp(0.0, _dragMaxNormX),
-                                y: (baseY + dyNorm).clamp(0.0, _dragMaxNormY),
+                                anchor: start.anchor,
+                                x: (baseX + dxNorm)
+                                    .clamp(_dragMinNormX, _dragMaxNormX),
+                                y: (baseY + dyNorm)
+                                    .clamp(_dragMinNormY, _dragMaxNormY),
                               );
                               _updateLiveConfigWithoutHistory(
                                 _replaceActiveLayout(
